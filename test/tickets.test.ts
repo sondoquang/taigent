@@ -51,6 +51,8 @@ interface TicketsJson {
   project: string | null;
   projectName: string | null;
   range: { from: string; to: string; start: string; end: string };
+  sprint: string | null;
+  selectedSprints: { project: { id: number; slug: string; name: string }; id: number; name: string; start: string; finish: string; closed: boolean }[];
   today: string;
   generatedAt: string;
   tickets: TicketJson[];
@@ -61,7 +63,7 @@ interface TicketsJson {
     finished: { total: number; byDueStatus: Record<string, number>; withoutFinishingDay: number };
     notFinished: { total: number; byDueStatus: Record<string, number> };
     effort: { hours: number; spent: { hours: number; tickets: number }; points: { hours: number; tickets: number }; estimate: { hours: number; tickets: number } };
-    projects: { slug: string; name: string; tickets: number }[];
+    projects: { slug: string; name: string; tickets: number; method: 'scrum' | 'kanban' }[];
   };
   plan: { start: string; days: { date: string; hours: number; entries: (TicketIdJson & { hours: number })[] }[] };
   sprints: SprintJson[];
@@ -315,8 +317,8 @@ test('tickets totals the period: tickets finished per finishing day, the summary
     notFinished: { total: 5, byDueStatus: { Overdue: 1, 'Due today': 1, 'On track': 2, 'No due date': 1 } },
     effort: { hours: 19, spent: { hours: 0, tickets: 0 }, points: { hours: 19, tickets: 5 }, estimate: { hours: 0, tickets: 0 } },
     projects: [
-      { slug: 'alpha', name: 'Alpha', tickets: 6 },
-      { slug: 'beta', name: 'Beta', tickets: 3 },
+      { slug: 'alpha', name: 'Alpha', tickets: 6, method: 'kanban' },
+      { slug: 'beta', name: 'Beta', tickets: 3, method: 'kanban' },
     ],
   });
   assert.deepEqual(
@@ -333,8 +335,8 @@ test('tickets totals the period: tickets finished per finishing day, the summary
     'Not finished 5: Overdue 1, Due today 1, On track 2, No due date 1',
     'Finished 4: On time 2, Late 1, No due date 1',
   ]);
-  assert.ok(lines.includes('alpha (Alpha): 6'), text.stdout);
-  assert.ok(lines.includes('beta (Beta): 3'), text.stdout);
+  assert.ok(lines.includes('alpha (Alpha, kanban): 6'), text.stdout);
+  assert.ok(lines.includes('beta (Beta, kanban): 3'), text.stdout);
   assert.ok(
     lines.includes(
       `  #${tickets.inProgressDueToday.ref}  In progress  Due today  due 2026-11-19  not finished  3h (estimated from points)  remaining 3h, start by 2026-11-19, planned finish 2026-11-19  due today`,
@@ -519,6 +521,118 @@ test('tickets reports the sprints of the period you take part in: your stories a
     `      #${unassigned.ref}  New  unassigned  nobody yet`,
     '    No story:',
   ]);
+});
+
+test('tickets --project --sprint current reports the current sprint alone: its days are the period, its stories the tickets, it the only sprint work', async (t) => {
+  const h = await startHarness(t);
+  const me = h.fake.user.id;
+  const alpha = h.fake.addProject({ slug: 'alpha', name: 'Alpha', members: [me] });
+  // Today is 2026-11-19: Sprint 1 is the latest sprint started by then; Sprint 0 holds today too but started earlier.
+  const sprint0 = h.fake.addMilestone({ project: alpha.id, name: 'Sprint 0', estimated_start: '2026-11-02', estimated_finish: '2026-12-25', closed: true });
+  const sprint1 = h.fake.addMilestone({ project: alpha.id, name: 'Sprint 1', estimated_start: '2026-11-09', estimated_finish: '2026-11-20' });
+  const sprint2 = h.fake.addMilestone({ project: alpha.id, name: 'Sprint 2', estimated_start: '2026-11-23', estimated_finish: '2026-12-04' });
+  const inSprint = (story: FakeUserStory, milestone: number | null) => Object.assign(story, { milestone });
+  const working = inSprint(addStory(h.fake, alpha.id, 'in the sprint', { status_name: 'In progress' }), sprint1.id);
+  // Finished before this week, still in the sprint's days.
+  const doneEarly = inSprint(addStory(h.fake, alpha.id, 'done in the first week', { finish_date: '2026-11-10T03:00:00Z' }), sprint1.id);
+  const next = inSprint(addStory(h.fake, alpha.id, 'next sprint', { status_name: 'Ready' }), sprint2.id);
+  inSprint(addStory(h.fake, alpha.id, 'older sprint', { status_name: 'In progress' }), sprint0.id);
+  inSprint(addStory(h.fake, alpha.id, 'backlog', { status_name: 'Ready' }), null);
+  Object.assign(h.fake.addTask({ project: alpha.id, subject: 'my task', user_story: working.id }), { milestone: sprint1.id, assigned_to: me });
+
+  const result = await h.taigent(['tickets', '--project', 'alpha', '--sprint', 'current', '--json'], { env: ENV });
+
+  assert.equal(result.code, 0, result.stderr);
+  const report = result.json<TicketsJson>();
+  assert.equal(report.sprint, 'current');
+  assert.deepEqual(report.selectedSprints, [{ project: { id: alpha.id, slug: 'alpha', name: 'Alpha' }, id: sprint1.id, name: 'Sprint 1', start: '2026-11-09', finish: '2026-11-20', closed: false }]);
+  assert.deepEqual([report.range.from, report.range.to], ['2026-11-09', '2026-11-20']);
+  assert.deepEqual(report.tickets.map(({ id }) => id), [working.id, doneEarly.id]);
+  assert.deepEqual(report.summary.projects, [{ slug: 'alpha', name: 'Alpha', tickets: 2, method: 'scrum' }]);
+  assert.equal(report.days.length, 12);
+  assert.deepEqual(report.sprints.map(({ name }) => name), ['Sprint 1']);
+  assert.deepEqual(report.sprints[0]!.stories.map(({ id }) => id), [working.id, doneEarly.id]);
+
+  const named = await h.taigent(['tickets', '--project', 'alpha', '--sprint', 'sprint 2', '--json'], { env: ENV });
+  assert.equal(named.code, 0, named.stderr);
+  const nextReport = named.json<TicketsJson>();
+  assert.deepEqual([nextReport.range.from, nextReport.range.to], ['2026-11-23', '2026-12-04']);
+  assert.deepEqual(nextReport.tickets.map(({ id }) => id), [next.id]);
+
+  const text = await h.taigent(['tickets', '--project', 'alpha', '--sprint', 'current'], { env: ENV });
+  assert.ok(text.stdout.split('\n').includes('Sprint current: alpha Sprint 1, 2026-11-09 to 2026-11-20'), text.stdout);
+});
+
+test('tickets --sprint without a sprint to report: a Kanban project, a sprint not started or not there is exit 2 (sprint); misuse is a usage error', async (t) => {
+  const h = await startHarness(t);
+  const me = h.fake.user.id;
+  h.fake.addProject({ slug: 'board', name: 'Board', members: [me], modules: { is_backlog_activated: false } });
+  const later = h.fake.addProject({ slug: 'later', name: 'Later', members: [me] });
+  h.fake.addMilestone({ project: later.id, name: 'Sprint 1', estimated_start: '2026-11-23', estimated_finish: '2026-12-04' });
+  // Backlog on, but its last sprint finished more than 7 days before today (2026-11-19): run on a board since.
+  const former = h.fake.addProject({ slug: 'former', name: 'Former', members: [me] });
+  h.fake.addMilestone({ project: former.id, name: 'Sprint 4', estimated_start: '2026-10-26', estimated_finish: '2026-11-11', closed: true });
+
+  for (const [args, message] of [
+    [['--project', 'board', '--sprint', 'current'], /project board is run on a Kanban board/],
+    [['--project', 'former', '--sprint', 'current'], /project former is run on a Kanban board/],
+    [['--project', 'later', '--sprint', 'current'], /no sprint of project later has started by 2026-11-19/],
+    [['--project', 'later', '--sprint', 'Sprint 9'], /project later has no sprint named "Sprint 9"/],
+  ] as const) {
+    const result = await h.taigent(['tickets', ...args, '--json'], { env: ENV });
+    assert.equal(result.code, 2, result.stderr);
+    const { error } = result.json<{ error: { kind: string; message: string } }>();
+    assert.equal(error.kind, 'sprint');
+    assert.match(error.message, message);
+  }
+  // A sprint named is reported even in a project no longer run in sprints.
+  const named = await h.taigent(['tickets', '--project', 'former', '--sprint', 'Sprint 4', '--json'], { env: ENV });
+  assert.equal(named.code, 0, named.stderr);
+  const { range } = named.json<TicketsJson>();
+  assert.deepEqual([range.from, range.to], ['2026-10-26', '2026-11-11']);
+  for (const args of [
+    ['tickets', ...RANGE, '--sprint', 'Sprint 1'],
+    ['tickets', ...RANGE, '--project', 'later', '--sprint', 'current'],
+    ['tickets', '--sprint', 'current'],
+    ['tickets', '--project', 'later', '--sprint', ' '],
+    ['report', '--project', 'later', '--sprint', 'current'],
+  ]) {
+    const misuse = await h.taigent(args, { env: ENV });
+    assert.equal(misuse.code, 2, `${args.join(' ')}\n${misuse.stderr}`);
+  }
+});
+
+test('tickets marks each project scrum or kanban; --sprint current keeps each scrum project to its current sprint and a kanban project to the period', async (t) => {
+  const h = await startHarness(t);
+  const me = h.fake.user.id;
+  const scrum = h.fake.addProject({ slug: 'scrum', name: 'Scrum', members: [me] });
+  const board = h.fake.addProject({ slug: 'board', name: 'Board', members: [me], modules: { is_backlog_activated: false } });
+  const former = h.fake.addProject({ slug: 'former', name: 'Former', members: [me] });
+  const current = h.fake.addMilestone({ project: scrum.id, name: 'Sprint 4', estimated_start: '2026-11-16', estimated_finish: '2026-11-27' });
+  const next = h.fake.addMilestone({ project: scrum.id, name: 'Sprint 5', estimated_start: '2026-11-30', estimated_finish: '2026-12-11' });
+  // A project with the Backlog module off has no sprint work, even from a sprint left in it.
+  const leftover = h.fake.addMilestone({ project: board.id, name: 'Old sprint', estimated_start: '2026-11-16', estimated_finish: '2026-11-27' });
+  // Its sprints all finished long ago: run on a board now, its stories reported by the period.
+  const old = h.fake.addMilestone({ project: former.id, name: 'Sprint 2', estimated_start: '2026-08-03', estimated_finish: '2026-08-14', closed: true });
+  const sprintStory = Object.assign(addStory(h.fake, scrum.id, 'this sprint', { status_name: 'In progress' }), { milestone: current.id });
+  Object.assign(addStory(h.fake, scrum.id, 'next sprint', { status_name: 'Ready' }), { milestone: next.id });
+  const boardStory = Object.assign(addStory(h.fake, board.id, 'on the board', { status_name: 'Ready' }), { milestone: leftover.id });
+  const formerStory = Object.assign(addStory(h.fake, former.id, 'left in an old sprint', { status_name: 'In progress' }), { milestone: old.id });
+
+  const plain = await h.taigent(['tickets', ...RANGE, '--json'], { env: ENV });
+  assert.equal(plain.code, 0, plain.stderr);
+  const all = plain.json<TicketsJson>();
+  assert.deepEqual(all.summary.projects.map(({ slug, method }) => [slug, method]), [['scrum', 'scrum'], ['board', 'kanban'], ['former', 'kanban']]);
+  assert.deepEqual(all.sprints.map(({ project, name }) => [project.slug, name]), [['scrum', 'Sprint 4']]);
+
+  const result = await h.taigent(['tickets', ...RANGE, '--sprint', 'current', '--json'], { env: ENV });
+
+  assert.equal(result.code, 0, result.stderr);
+  const report = result.json<TicketsJson>();
+  assert.deepEqual([report.range.from, report.range.to], ['2026-11-16', '2026-11-22']);
+  assert.deepEqual(report.selectedSprints.map(({ project, name }) => [project.slug, name]), [['scrum', 'Sprint 4']]);
+  assert.deepEqual(report.tickets.map(({ id }) => id).sort((a, b) => a - b), [sprintStory.id, boardStory.id, formerStory.id].sort((a, b) => a - b));
+  assert.deepEqual(report.sprints.map(({ project, name }) => [project.slug, name]), [['scrum', 'Sprint 4']]);
 });
 
 test('tickets gives each ticket its effort: Spent Time found by name per project, else total points', async (t) => {

@@ -254,7 +254,7 @@ test('each taiga-* skill and prd-to-taiga pre-approve only the commands of their
     'taiga-create-user-story': shellRules('validate', 'snapshot', 'adopt', 'plan', 'apply', 'projects', 'tickets', 'due'),
     'taiga-bootstrap-project': shellRules('validate', 'bootstrap'),
     'taiga-upload-docs': shellRules('validate', 'upload'),
-    'taiga-my-tickets': shellRules('tickets'),
+    'taiga-my-tickets': shellRules('tickets', 'projects'),
     'taiga-update-ticket': shellRules('tickets', 'status', 'comment', 'due'),
     'taiga-dashboard': shellRules('metrics'),
     'taiga-status-report': [],
@@ -296,12 +296,12 @@ test('taiga-status-report reads Taiga through MCP read tools only, and may be in
   assert.match(skill, /taiga-my-tickets/);
 });
 
-test('taiga-my-tickets pre-approves only taigent tickets, may be invoked implicitly, and ask-taigent routes to it', async () => {
+test('taiga-my-tickets pre-approves only the read-only taigent tickets and projects, may be invoked implicitly, and ask-taigent routes to it', async () => {
   const { frontmatter, allowedTools, openai } = await readSkill('taiga-my-tickets');
 
   assert.notEqual(frontmatter['disable-model-invocation'], true);
   assert.equal(openai.policy?.allow_implicit_invocation, true);
-  assert.deepEqual(allowedTools, shellRules('tickets'));
+  assert.deepEqual(allowedTools, shellRules('tickets', 'projects'));
   const router = await readFile(join(REPO_ROOT, '.agents/skills/ask-taigent/SKILL.md'), 'utf8');
   assert.match(router, /`taiga-my-tickets`/);
 });

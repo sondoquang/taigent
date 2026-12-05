@@ -1299,7 +1299,7 @@ the user (kind `project`; unlike `report`, which exits 5); exit 4 when `project.
 
 ## Tickets
 
-`taigent tickets --from <YYYY-MM-DD> --to <YYYY-MM-DD> [--project <slug> | --project-name <text>] [--eod] [--new <KEY>=<hours>[@<YYYY-MM-DD>]]... [--json]`
+`taigent tickets (--from <YYYY-MM-DD> --to <YYYY-MM-DD> | --project <slug> --sprint current|<name>) [--project <slug> | --project-name <text>] [--sprint current] [--eod] [--new <KEY>=<hours>[@<YYYY-MM-DD>]]... [--json]`
 lists the **Period's tickets** (`GLOSSARY.md`) of the user the CLI logs in as: every **Planned ticket** (a user story
 assigned to them in `Ready`, `In progress` or `Ready for test`, whatever its due date) plus the `Done` stories that
 moved to `Done` or were finished between the two days, each with its progress group, **Finishing day** and **Due
@@ -1317,6 +1317,28 @@ nothing on status, assignee or dates.
 "Now" is `TAIGENT_NOW` when set (an ISO 8601 instant with a time and an offset, e.g. `2026-11-19T10:00:00+07:00`),
 else the system clock; `today` is its local day. `TAIGENT_NOW` is a seam for reproducible runs and tests (`notify`
 uses the same clock); an invalid value is a usage error (exit 2) before Taiga is contacted.
+
+Each project is a **Scrum project** (`method` `scrum`: run in sprints) or a **Kanban project** (`kanban`), and
+`summary.projects` gives each one's `method`. A project is Scrum when its Backlog module is on (`GET /projects/<id>`)
+and one of its sprints (`GET /milestones?project=<id>`) runs, is to come, or finished at most 7 days before today (so
+a project stays Scrum between two sprints); any other is Kanban. Taiga's module flags alone cannot tell: projects run
+on a board often keep the Backlog module on, with sprints left from months ago. A project whose Backlog module is off
+has no Sprint work, even when sprints are left in it.
+
+`--sprint current` reports, in each Scrum project in scope, its **Current sprint** (`GLOSSARY.md`): the sprint with
+the latest first day on or before today, an open one before a closed one on the same day, then the newest (between
+two sprints, the one that just finished; a long sprint started earlier, such as a "Sprint 0", is not it). `--sprint
+<name>` takes the sprint named `<name>` (trimmed, in any case), in any project, and needs `--project`. There, the
+period is that sprint's days: the project's tickets are its stories in that sprint (the planned ones, and the `Done`
+ones moved to `Done` or finished in the sprint's days), stories in other sprints or in no sprint are left out, and its
+Sprint work is that sprint alone. With `--project`, the report's `range` is the sprint's days and `--from`/`--to` are
+not given (giving them is a usage error, exit 2); without `--project`, `--from`/`--to` remain the period of the Kanban
+projects and of `days`, each Scrum project keeps to its current sprint, and a Scrum project with no sprint started yet
+stays on the period with no Sprint work. With `--project`, `--sprint current` on a Kanban project or before any sprint
+started, or a `<name>` no sprint has, is exit 2 (`error.kind` `sprint`). It reads `GET /milestones?project=<id>` for
+each project in scope, and `GET /projects/<id>` of each project with a sprint started. `selectedSprints` lists the
+sprint chosen in each project (`project`, `id`, `name`, `start`, `finish`, `closed`), by project slug, and `sprint`
+the `--sprint` value (null without it).
 
 It reads `GET /users/me`, `GET /projects?member=<me>` (unless `--project`; for `--project-name` and the sprints), then
 every `GET /userstories?assigned_users=<me>` (open and closed, plus `project=<id>` with `--project`; pagination
@@ -1438,8 +1460,10 @@ a chosen date `due 2026-11-23 (suggested)`; ` (at risk)` after the finishing day
 ### Sprint work
 
 `sprints` holds the **Sprint work** of the period: for each project in scope (`--project`, the projects `--project-name`
-keeps, or every project the user is a member of) it reads `GET /milestones?project=<id>`, and for a project with a
-sprint whose days overlap the range (closed ones too) its `GET /userstories?project=<id>` and `GET /tasks?project=<id>`.
+keeps, or every project the user is a member of) it reads `GET /milestones?project=<id>`, and for a project whose
+Backlog module is on with a sprint whose days overlap the range (closed ones too), or with `--sprint` the chosen sprint
+only, its `GET /userstories?project=<id>` and `GET /tasks?project=<id>`. `closedInPeriod` counts the chosen sprint's
+days.
 The user takes part in a story of the sprint when assigned to it or to one of its tasks; a sprint where they take part
 in nothing (no such story, no task of theirs without a story) is left out. A story's tasks are in its sprint; a task
 without a story is in the sprint its own sprint field names. Entries come by project slug, then first day:
@@ -1468,8 +1492,10 @@ Missing or invalid days, or `--from` after `--to`, are a usage error (exit 2) be
 gives a line of totals (tickets, today, total effort with the number of tickets per source: Spent Time, points, Estimate), one line of counts by
 progress group, one of tickets not finished by due status and one of finished tickets by due status (with
 `without a finishing day N` when some have none); then the plan, `Plan from 2026-11-19, 8h per working day:` with
-one line per day (`2026-11-19 Thu  8h: alpha#3 4h, beta#1 4h`), or `Plan from <day>: no remaining work to plan`; then
-each project with one line per ticket (ref, progress group, due status, due date, `finished <local time>` or
+one line per day (`2026-11-19 Thu  8h: alpha#3 4h, beta#1 4h`), or `Plan from <day>: no remaining work to plan`; with
+`--sprint`, a line `Sprint current: alpha Sprint 4, 2026-11-16 to 2026-11-27` (each chosen sprint, `; `-separated, or
+`none in these projects`) comes before the plan. Then each project (`alpha (Alpha, scrum): 6`, its method) with one
+line per ticket (ref, progress group, due status, due date, `finished <local time>` or
 `not finished`, effort, for a ticket with remaining work `remaining 5h, start by <day>, planned finish <day>` with
 ` (at risk)` when At risk, as far as it has them, then subject); hours spent on its tasks read `4.5h (from tasks)`, an
 estimated effort `5h (estimated from points)`, `6h (estimated from Estimate)` or `6h (estimated from tasks' Estimate)`,
@@ -1491,6 +1517,8 @@ warnings, `Sprints:` gives one line per sprint (`alpha Sprint 3, 2026-11-09 to 2
   "project": null,
   "projectName": "vigo",
   "range": { "from": "2026-11-16", "to": "2026-11-22", "start": "2026-11-15T17:00:00.000Z", "end": "2026-11-22T17:00:00.000Z" },
+  "sprint": null,
+  "selectedSprints": [],
   "today": "2026-11-19",
   "generatedAt": "2026-11-19T03:00:00.000Z",
   "tickets": [
@@ -1518,7 +1546,7 @@ warnings, `Sprints:` gives one line per sprint (`alpha Sprint 3, 2026-11-09 to 2
     "finished": { "total": 6, "byDueStatus": { "On time": 4, "Late": 1, "No due date": 0 }, "withoutFinishingDay": 1 },
     "notFinished": { "total": 6, "byDueStatus": { "Overdue": 1, "Due today": 1, "On track": 2, "No due date": 2 } },
     "effort": { "hours": 52, "spent": { "hours": 30, "tickets": 5 }, "points": { "hours": 22, "tickets": 5 }, "estimate": { "hours": 0, "tickets": 0 } },
-    "projects": [{ "slug": "vigo-medical-hub", "name": "Vigo - Medical Hub", "tickets": 8 }]
+    "projects": [{ "slug": "vigo-medical-hub", "name": "Vigo - Medical Hub", "tickets": 8, "method": "scrum" }]
   },
   "plan": {
     "start": "2026-11-19",
@@ -1792,7 +1820,7 @@ offline and need no `TAIGA_*` variable. `skills check --json` prints
 | `taiga-bootstrap-project` | User only (as above) | Writes or checks `taiga/<slug>/project.yaml`, `taigent validate` → `taigent bootstrap --dry-run` → asks → `taigent bootstrap --yes` |
 | `taiga-upload-docs` | User only (as above) | Updates `taiga/<slug>/docs.yaml` (referencing documents where they already are, no copies), `taigent validate` → `taigent upload --dry-run` → asks → `taigent upload --yes` |
 | `taiga-status-report` | Model or user | Read-only report by sprint and by epic, or one quick count/lookup, through Taiga MCP read tools only (`listMilestones`, `getMilestone`, `getMilestoneStats`, `listEpics`, `listUserStories`, `getUserStory`, `advancedSearch`); hands questions about your own tickets to `taiga-my-tickets` |
-| `taiga-my-tickets` | Model or user | Read-only report of your tickets in a period (the current week, Monday to Sunday, by default): `taigent tickets --json`, the one shell command it runs, laid out as header, summary by progress group and due status, finished by day, plan by day, by project, warnings, re-plan proposal (nothing written until approved, and how to approve it), notes (bulk closes, missing effort), in the user's language |
+| `taiga-my-tickets` | Model or user | Read-only report of your tickets: in one Scrum project, its current sprint (or the sprint named) with `--project --sprint`; otherwise a period (the current week, Monday to Sunday, by default), split into Kanban and Scrum projects when both are in it, the Scrum ones kept to their current sprint (`--sprint current`) unless a past period is named. `taigent tickets --json` is the only shell command it runs. The report is laid out as header, summary by progress group and due status, finished by day, plan by day, by project, sprint work, warnings, re-plan proposal (nothing written until approved, and how to approve it), notes (bulk closes, missing effort), in the user's language |
 | `taiga-update-ticket` | Model or user (`policy.allow_implicit_invocation: true`) | Finds the tickets a request names (`taigent tickets --json`; "close them"/"đóng hết" = the end-of-day reminder's list), then `taigent status` / `taigent comment` per ticket, at once (close = `Ready for test`; `Done` only on explicit request with confirmation the tickets were tested); "approve the re-plan"/"duyệt re-plan" = one `taigent due --project <p> <ref> <proposedDueDate> -- <comment>` per `replan` entry, rebuilt from `taigent tickets --json`; reports each outcome |
 | `taiga-dashboard` | Model or user (`policy.allow_implicit_invocation: true`) | Read-only **Dashboard** of one project for the user's **Role** (Developer, Product Owner or Business Analyst; asked when the request names none, never stored): `taigent metrics --json`, the one shell command it runs, with that role's metrics first, in glossary terms and the user's language |
 
@@ -2010,7 +2038,7 @@ skill checks all of it and names each fix.
 |---|---|
 | 0 | Success; nothing left to change (`setup` without a login and without a terminal: files installed, checks skipped) |
 | 1 | Internal error (bug) |
-| 2 | Usage or configuration error: unknown command/flag, a flag on a command that does not take it (e.g. `--epic`, `--story`, `--ref` or `--keep-manifest` elsewhere than `adopt`/`pull`), missing env var, not logged in, `TAIGA_API_URL` naming another Taiga than the stored login, `login` without a terminal or cancelled, unreadable credential store, unreadable `.env`, credentials in `TAIGA_API_URL`, `apply`/`bootstrap`/`upload` with changes but no `--yes`, `adopt` refusals ([Adopt](#adopt): closed or already tagged item, unknown ref, key or ref taken, missing or wrong parent, a story whose Taiga epics do not include `--epic`), `pull --key` naming an item not in `backlog.yaml` or not on Taiga yet, `backlog.yaml` changed while adopting or pulling (kind `usage`), `tickets` or `sprint create` without valid `--from`/`--to`, `tickets`/`notify` with an invalid `TAIGENT_NOW`, `--from`/`--to` with another command, `sprint create`/`sprint add` with changes but no `--yes`, `sprint create` on a name taken with other days, `sprint add` with an unknown sprint name or a ref that is no user story of the project, `--out` with another command than `preview`, `skills` outside a repository root, `status`/`comment`/`due` on a ref that is not one of your tickets, `status` with an unknown status, `due` without a valid `YYYY-MM-DD` day, `review` refusals, nothing written ([Review](#review): a key not in `backlog.yaml`, a comment id the item lacks, a missing or unknown subcommand, a malformed key, text after `approve`, a missing text or reply), `notify` without a bot token or a single chat, `setup` on a client config (`~/.claude.json`, `~/.codex/config.toml`, `~/.omp/agent/mcp.json`) it cannot merge or whose `taiga` server command is not on PATH (`taigent` after `npx taigent setup`), `setup --project` with a value, on a `.mcp.json`, `.codex/config.toml` or `package.json` it cannot merge, or in taigent's own repository, `metrics` of a project that is not on Taiga or not visible to the user |
+| 2 | Usage or configuration error: unknown command/flag, a flag on a command that does not take it (e.g. `--epic`, `--story`, `--ref` or `--keep-manifest` elsewhere than `adopt`/`pull`), missing env var, not logged in, `TAIGA_API_URL` naming another Taiga than the stored login, `login` without a terminal or cancelled, unreadable credential store, unreadable `.env`, credentials in `TAIGA_API_URL`, `apply`/`bootstrap`/`upload` with changes but no `--yes`, `adopt` refusals ([Adopt](#adopt): closed or already tagged item, unknown ref, key or ref taken, missing or wrong parent, a story whose Taiga epics do not include `--epic`), `pull --key` naming an item not in `backlog.yaml` or not on Taiga yet, `backlog.yaml` changed while adopting or pulling (kind `usage`), `tickets` or `sprint create` without valid `--from`/`--to` (`tickets --project --sprint` with them), `tickets --sprint <name>` without `--project`, `tickets --project --sprint` on a Kanban project, before any sprint started or naming no sprint of the project (kind `sprint`), `tickets`/`notify` with an invalid `TAIGENT_NOW`, `--from`/`--to` with another command, `sprint create`/`sprint add` with changes but no `--yes`, `sprint create` on a name taken with other days, `sprint add` with an unknown sprint name or a ref that is no user story of the project, `--out` with another command than `preview`, `skills` outside a repository root, `status`/`comment`/`due` on a ref that is not one of your tickets, `status` with an unknown status, `due` without a valid `YYYY-MM-DD` day, `review` refusals, nothing written ([Review](#review): a key not in `backlog.yaml`, a comment id the item lacks, a missing or unknown subcommand, a malformed key, text after `approve`, a missing text or reply), `notify` without a bot token or a single chat, `setup` on a client config (`~/.claude.json`, `~/.codex/config.toml`, `~/.omp/agent/mcp.json`) it cannot merge or whose `taiga` server command is not on PATH (`taigent` after `npx taigent setup`), `setup --project` with a value, on a `.mcp.json`, `.codex/config.toml` or `package.json` it cannot merge, or in taigent's own repository, `metrics` of a project that is not on Taiga or not visible to the user |
 | 3 | `plan` or `--dry-run` found changes (`setup --dry-run`, `setup --project --dry-run`: a file would change); `skills check` found differing copies |
 | 4 | Manifest (or `review.yaml`) invalid or missing (including a new story without `use_case`/`scenarios`, or an issue type, severity or priority the project does not define, found by `plan`/`apply` after reading Taiga); `pull`: Taiga's values do not fit the manifest (kind `pull`, [Pull](#pull)), no file written; nothing was written to Taiga |
 | 5 | Taiga or network error: HTTP error, unreachable host, login refused, stored login expired or revoked, unknown Application, unknown project (except for `metrics`: exit 2), version conflict, custom attribute name not defined on the project; bootstrap refusals (not admin, unknown role/template, slug mismatch); the Telegram Bot API refusing a `notify` message or unreachable; `setup`'s login check or MCP check failed ([Setup: login and checks](#setup-login-and-checks)) |
