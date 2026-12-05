@@ -18,6 +18,7 @@ interface TicketJson {
   progress: string;
   isFinished: boolean;
   project: { id: number; slug: string; name: string };
+  sprint: number | null;
   assignees: (string | number)[];
   dueDate: string | null;
   closedAt: string | null;
@@ -45,6 +46,7 @@ const id = (story: FakeUserStory, project = 'alpha'): TicketIdJson => ({ ref: st
 interface TicketsJson {
   user: { id: number; username: string };
   project: string | null;
+  projectName: string | null;
   range: { from: string; to: string; start: string; end: string };
   today: string;
   generatedAt: string;
@@ -59,12 +61,38 @@ interface TicketsJson {
     projects: { slug: string; name: string; tickets: number }[];
   };
   plan: { start: string; days: { date: string; hours: number; entries: (TicketIdJson & { hours: number })[] }[] };
+  sprints: SprintJson[];
   warnings: Record<'overdue' | 'noDueDate' | 'noPoints' | 'lateStart' | 'atRisk', TicketIdJson[]>;
   replan: (TicketIdJson & { id: number; subject: string; dueDate: string; proposedDueDate: string; sharingTickets: TicketIdJson[]; comment: string })[];
   notes: {
     bulkCloses: { count: number; first: string; last: string; tickets: TicketIdJson[] }[];
     missingEffort: TicketIdJson[];
   };
+}
+
+interface SprintTaskJson {
+  id: number;
+  ref: number;
+  subject: string;
+  status: string;
+  isClosed: boolean;
+  assignee: string | number | null;
+  yours: boolean;
+  closedAt: string | null;
+  closedInPeriod: boolean;
+}
+
+interface SprintJson {
+  project: { id: number; slug: string; name: string };
+  id: number;
+  name: string;
+  start: string;
+  finish: string;
+  closed: boolean;
+  totals: { stories: number; storiesClosed: number; tasks: number; tasksClosed: number };
+  yourTasks: { total: number; closed: number; closedInPeriod: number };
+  stories: { id: number; ref: number; subject: string; status: string; isClosed: boolean; assignees: (string | number)[]; yours: boolean; people: (string | number)[]; tasks: SprintTaskJson[] }[];
+  tasksWithoutStory: SprintTaskJson[];
 }
 
 type StoryFields = Partial<Pick<FakeUserStory, 'is_closed' | 'finish_date' | 'due_date' | 'status_name' | 'total_points'>> & { assigned?: number[] };
@@ -116,6 +144,8 @@ test("tickets lists your planned tickets and those done in the period, by progre
   const report = result.json<TicketsJson>();
   assert.deepEqual(report.user, { id: me, username: 'taigent-bot' });
   assert.equal(report.project, null);
+  assert.equal(report.projectName, null);
+  assert.deepEqual(report.sprints, []);
   assert.deepEqual(report.range, { from: '2026-11-16', to: '2026-11-22', start: '2026-11-15T17:00:00.000Z', end: '2026-11-22T17:00:00.000Z' });
   assert.equal(report.today, '2026-11-19');
   assert.equal(report.generatedAt, NOW);
@@ -141,6 +171,7 @@ test("tickets lists your planned tickets and those done in the period, by progre
     progress: 'In progress',
     isFinished: false,
     project: { id: beta.id, slug: 'beta', name: 'Beta' },
+    sprint: null,
     assignees: ['other', 'taigent-bot', stranger],
     dueDate: '2026-11-19',
     closedAt: null,
@@ -203,6 +234,53 @@ test('tickets takes the finishing day from the story history: the last move into
     [returned.id, doneAfterTest.id, doneWithoutHistory.id, readyForTestWithoutHistory.id, readyForTestNoDueDate.id].sort((a, b) => a - b),
     'only finished tickets have their history read',
   );
+});
+
+test('tickets takes a Done story moving to Done from its history: one that Taiga kept closed since an earlier period is a ticket of the period it moved again', async (t) => {
+  const h = await startHarness(t);
+  const alpha = h.fake.addProject({ slug: 'alpha', name: 'Alpha', members: [h.fake.user.id] });
+  const story = (subject: string, fields: StoryFields) => addStory(h.fake, alpha.id, subject, fields);
+  // Done in July, reopened, finished and closed again in the period: Taiga kept its July closing instant.
+  const reopened = ['first', 'second', 'third'].map((subject, i) => {
+    const created = story(`reopened ${subject}`, { finish_date: '2026-07-10T10:52:00Z', due_date: '2026-07-09', total_points: 1 });
+    h.fake.addStatusChange(created, { at: '2026-07-10T10:52:00Z', from: 'Ready for test', to: 'Done' });
+    h.fake.addStatusChange(created, { at: '2026-11-12T03:27:00Z', from: 'Done', to: 'Ready' });
+    h.fake.addStatusChange(created, { at: `2026-11-18T08:10:0${i}Z`, from: 'Ready', to: 'Ready for test' });
+    h.fake.addStatusChange(created, { at: `2026-11-18T08:11:${10 * i + 10}Z`, from: 'Ready for test', to: 'Done' });
+    return created;
+  });
+  // Finished in the period, closed after it.
+  const closedAfter = story('finished in the period, closed after it', { finish_date: '2026-11-24T02:00:00Z', due_date: '2026-11-20' });
+  h.fake.addStatusChange(closedAfter, { at: '2026-11-20T02:00:00Z', from: 'In progress', to: 'Ready for test' });
+  h.fake.addStatusChange(closedAfter, { at: '2026-11-24T02:00:00Z', from: 'Ready for test', to: 'Done' });
+  // Saved in the period (a comment), but every move before it.
+  const editedOnly = story('closed before, edited in the period', { finish_date: '2026-11-10T02:00:00Z' });
+  h.fake.addStatusChange(editedOnly, { at: '2026-11-10T02:00:00Z', from: 'In progress', to: 'Done' });
+  editedOnly.modified_date = '2026-11-17T02:00:00Z';
+  // Closed and last saved before the period: its history is never read.
+  const untouched = story('closed and saved before', { finish_date: '2026-11-10T02:00:00Z' });
+  untouched.modified_date = '2026-11-10T02:00:00Z';
+
+  const result = await h.taigent(['tickets', ...RANGE, '--json'], { env: ENV });
+
+  assert.equal(result.code, 0, result.stderr);
+  const report = result.json<TicketsJson>();
+  assert.deepEqual(
+    report.tickets.map(({ id, progress, closedAt, finishedAt, dueStatus }) => ({ id, progress, closedAt, finishedAt, dueStatus })),
+    [
+      { id: reopened[0]!.id, progress: 'Done', closedAt: '2026-11-18T08:11:10Z', finishedAt: '2026-11-18T08:10:00Z', dueStatus: 'Late' },
+      { id: reopened[1]!.id, progress: 'Done', closedAt: '2026-11-18T08:11:20Z', finishedAt: '2026-11-18T08:10:01Z', dueStatus: 'Late' },
+      { id: reopened[2]!.id, progress: 'Done', closedAt: '2026-11-18T08:11:30Z', finishedAt: '2026-11-18T08:10:02Z', dueStatus: 'Late' },
+      { id: closedAfter.id, progress: 'Done', closedAt: '2026-11-24T02:00:00Z', finishedAt: '2026-11-20T02:00:00Z', dueStatus: 'On time' },
+    ],
+  );
+  assert.deepEqual(report.days.find(({ date }) => date === '2026-11-18'), { date: '2026-11-18', finished: 3, effort: 3 });
+  assert.deepEqual(report.notes.bulkCloses, [
+    { count: 3, first: '2026-11-18T08:11:10Z', last: '2026-11-18T08:11:30Z', tickets: reopened.map((story) => id(story)) },
+  ]);
+  const historyReads = h.fake.requests.filter((r) => r.path.startsWith('/history/userstory/')).map((r) => Number(r.path.split('/').at(-1)));
+  assert.ok(historyReads.includes(editedOnly.id), 'a Done story saved in the period has its history read');
+  assert.ok(!historyReads.includes(untouched.id), 'a Done story closed and saved before the period has no history read');
 });
 
 test('tickets totals the period: tickets finished per finishing day, the summary by progress group and due status, and the text report', async (t) => {
@@ -301,6 +379,136 @@ test('tickets --project with an unknown slug is a Taiga error (exit 5)', async (
 
   assert.equal(result.code, 5, result.stderr);
   assert.match(result.stderr, /project "nope" not found/);
+});
+
+test('tickets --project-name keeps the projects whose name contains the text, in any case', async (t) => {
+  const h = await startHarness(t);
+  const me = h.fake.user.id;
+  const kms = h.fake.addProject({ slug: 'vigo-kms', name: 'Vigo - KMS', members: [me] });
+  const gateway = h.fake.addProject({ slug: 'gateway', name: 'Vigo-Gateway', members: [me] });
+  const aqua = h.fake.addProject({ slug: 'sd-aqua-pure', name: 'SD-AQUA PURE', members: [me] });
+  const kmsStory = addStory(h.fake, kms.id, 'kms', { status_name: 'Ready' });
+  const gatewayStory = addStory(h.fake, gateway.id, 'gateway', { status_name: 'In progress' });
+  addStory(h.fake, aqua.id, 'aqua', { status_name: 'Ready' });
+
+  const result = await h.taigent(['tickets', ...RANGE, '--project-name', 'VIGO', '--json'], { env: ENV });
+
+  assert.equal(result.code, 0, result.stderr);
+  const report = result.json<TicketsJson>();
+  assert.equal(report.project, null);
+  assert.equal(report.projectName, 'VIGO');
+  assert.deepEqual(report.tickets.map(({ id }) => id).sort((a, b) => a - b), [kmsStory.id, gatewayStory.id].sort((a, b) => a - b));
+  assert.deepEqual(report.summary.projects.map(({ slug }) => slug), ['gateway', 'vigo-kms']);
+  const milestoneReads = h.fake.requests.filter((r) => r.path === '/milestones').map((r) => r.query.get('project'));
+  assert.deepEqual(milestoneReads.sort(), [String(gateway.id), String(kms.id)].sort(), 'only the matching projects have their sprints read');
+  const text = await h.taigent(['tickets', ...RANGE, '--project-name', 'vigo'], { env: ENV });
+  assert.match(text.stdout, /^Tickets 2026-11-16 to 2026-11-22 in projects named \*vigo\*, assigned to taigent-bot, today 2026-11-19: 2, /);
+
+  const none = await h.taigent(['tickets', ...RANGE, '--project-name', 'nowhere', '--json'], { env: ENV });
+  assert.equal(none.code, 2, none.stderr);
+  assert.match(none.stderr, /no project of yours on .* has a name containing "nowhere"/);
+  for (const args of [
+    ['tickets', ...RANGE, '--project-name', 'vigo', '--project', 'vigo-kms'],
+    ['tickets', ...RANGE, '--project-name', ' '],
+    ['notify', 'week', '--dry-run', '--project-name', 'vigo'],
+  ]) {
+    const misuse = await h.taigent(args, { env: ENV });
+    assert.equal(misuse.code, 2, `${args.join(' ')}\n${misuse.stderr}`);
+  }
+});
+
+test('tickets reports the sprints of the period you take part in: your stories and the stories holding a task of yours, with every task and who does it', async (t) => {
+  const h = await startHarness(t);
+  const me = h.fake.user.id;
+  const other = h.fake.addUser({ username: 'other' }).id;
+  const alpha = h.fake.addProject({ slug: 'alpha', name: 'Alpha', members: [me, other] });
+  const beta = h.fake.addProject({ slug: 'beta', name: 'Beta', members: [me] });
+  const sprint = h.fake.addMilestone({ project: alpha.id, name: 'Sprint 3', estimated_start: '2026-11-09', estimated_finish: '2026-11-20' });
+  const earlier = h.fake.addMilestone({ project: alpha.id, name: 'Sprint 1', estimated_start: '2026-10-01', estimated_finish: '2026-10-14', closed: true });
+  const notMine = h.fake.addMilestone({ project: alpha.id, name: 'Sprint 3b', estimated_start: '2026-11-16', estimated_finish: '2026-11-27' });
+  const inSprint = (story: FakeUserStory, milestone: number) => Object.assign(story, { milestone });
+  const task = (subject: string, fields: { story?: FakeUserStory; milestone: number; assignedTo: number | null; closedAt?: string }) =>
+    Object.assign(h.fake.addTask({ project: alpha.id, subject, ...(fields.story && { user_story: fields.story.id }) }), {
+      milestone: fields.milestone,
+      assigned_to: fields.assignedTo,
+      is_closed: fields.closedAt !== undefined,
+      finished_date: fields.closedAt ?? null,
+    });
+  const shared = inSprint(addStory(h.fake, alpha.id, 'shared story', { status_name: 'In progress', assigned: [other] }), sprint.id);
+  const myTask = task('my part', { story: shared, milestone: sprint.id, assignedTo: me, closedAt: '2026-11-18T03:00:00Z' });
+  const otherTask = task('their part', { story: shared, milestone: sprint.id, assignedTo: other });
+  const mine = inSprint(addStory(h.fake, alpha.id, 'my story', { status_name: 'In progress', assigned: [me], due_date: '2026-11-20', total_points: 3 }), sprint.id);
+  const unassigned = task('nobody yet', { story: mine, milestone: sprint.id, assignedTo: null });
+  const theirs = inSprint(addStory(h.fake, alpha.id, 'not mine', { status_name: 'Ready', assigned: [other] }), sprint.id);
+  task('theirs only', { story: theirs, milestone: sprint.id, assignedTo: other, closedAt: '2026-11-17T03:00:00Z' });
+  const loose = task('chore', { milestone: sprint.id, assignedTo: me });
+  inSprint(addStory(h.fake, alpha.id, 'earlier', { status_name: 'Ready', assigned: [me] }), earlier.id);
+  task('earlier task', { milestone: earlier.id, assignedTo: me });
+  task('other sprint', { story: inSprint(addStory(h.fake, alpha.id, 'other sprint story', { status_name: 'Ready', assigned: [other] }), notMine.id), milestone: notMine.id, assignedTo: other });
+  addStory(h.fake, beta.id, 'kanban', { status_name: 'Ready' });
+
+  const result = await h.taigent(['tickets', ...RANGE, '--json'], { env: ENV });
+
+  assert.equal(result.code, 0, result.stderr);
+  const report = result.json<TicketsJson>();
+  const sprintTask = (created: typeof myTask, assignee: string | null, yours: boolean, closedAt: string | null = null): SprintTaskJson => ({
+    id: created.id,
+    ref: created.ref,
+    subject: created.subject,
+    status: closedAt === null ? 'New' : 'Closed',
+    isClosed: closedAt !== null,
+    assignee,
+    yours,
+    closedAt,
+    closedInPeriod: closedAt !== null,
+  });
+  assert.deepEqual(report.sprints, [
+    {
+      project: { id: alpha.id, slug: 'alpha', name: 'Alpha' },
+      id: sprint.id,
+      name: 'Sprint 3',
+      start: '2026-11-09',
+      finish: '2026-11-20',
+      closed: false,
+      totals: { stories: 3, storiesClosed: 0, tasks: 5, tasksClosed: 2 },
+      yourTasks: { total: 2, closed: 1, closedInPeriod: 1 },
+      stories: [
+        {
+          id: shared.id,
+          ref: shared.ref,
+          subject: 'shared story',
+          status: 'In progress',
+          isClosed: false,
+          assignees: ['other'],
+          yours: false,
+          people: ['other', 'taigent-bot'],
+          tasks: [sprintTask(myTask, 'taigent-bot', true, '2026-11-18T03:00:00Z'), sprintTask(otherTask, 'other', false)],
+        },
+        { id: mine.id, ref: mine.ref, subject: 'my story', status: 'In progress', isClosed: false, assignees: ['taigent-bot'], yours: true, people: ['taigent-bot'], tasks: [sprintTask(unassigned, null, false)] },
+      ],
+      tasksWithoutStory: [sprintTask(loose, 'taigent-bot', true)],
+    },
+  ]);
+  assert.equal(report.tickets.find((ticket) => ticket.id === mine.id)!.sprint, sprint.id);
+  assert.ok(
+    !h.fake.requests.some((r) => (r.path === '/tasks' || r.path === '/userstories') && r.query.get('project') === String(beta.id)),
+    'a project without a sprint in the period has no stories or tasks read',
+  );
+
+  const text = await h.taigent(['tickets', ...RANGE], { env: ENV });
+  assert.equal(text.code, 0, text.stderr);
+  const lines = text.stdout.trimEnd().split('\n');
+  const at = lines.indexOf('Sprints:');
+  assert.deepEqual(lines.slice(at, at + 8), [
+    'Sprints:',
+    '  alpha Sprint 3, 2026-11-09 to 2026-11-20: stories 0/3 closed, tasks 2/5 closed; your tasks 1/2 closed, 1 in the period',
+    `    #${shared.ref}  In progress  other, taigent-bot  shared story`,
+    `      #${myTask.ref}  Closed  taigent-bot (you)  closed 2026-11-18 10:00  my part`,
+    `      #${otherTask.ref}  New  other  their part`,
+    `    #${mine.ref}  In progress  taigent-bot  my story`,
+    `      #${unassigned.ref}  New  unassigned  nobody yet`,
+    '    No story:',
+  ]);
 });
 
 test('tickets gives each ticket its effort: Spent Time found by name per project, else total points', async (t) => {
