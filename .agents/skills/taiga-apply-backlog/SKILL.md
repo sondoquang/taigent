@@ -1,13 +1,13 @@
 ---
 name: taiga-apply-backlog
-description: "Show the Taiga plan of a backlog manifest, then apply it after you confirm. Carries the BA's edits of taiga/<slug>/preview.md into the manifest first, when that file exists."
+description: "Show the Taiga plan of a backlog manifest, ask the status, assignee and estimate of each new story and task, then apply it after you confirm. Carries the BA's edits of taiga/<slug>/preview.md into the manifest first, when that file exists."
 disable-model-invocation: true
-allowed-tools: Bash(npx taigent validate *) Bash(npx taigent preview *) Bash(npx taigent plan *) Bash(npx taigent apply *) Bash(npx taigent pull *) PowerShell(npx taigent validate *) PowerShell(npx taigent preview *) PowerShell(npx taigent plan *) PowerShell(npx taigent apply *) PowerShell(npx taigent pull *)
+allowed-tools: Bash(npx taigent validate *) Bash(npx taigent preview *) Bash(npx taigent plan *) Bash(npx taigent apply *) Bash(npx taigent pull *) Bash(npx taigent projects *) PowerShell(npx taigent validate *) PowerShell(npx taigent preview *) PowerShell(npx taigent plan *) PowerShell(npx taigent apply *) PowerShell(npx taigent pull *) PowerShell(npx taigent projects *)
 ---
 
 # Taiga apply backlog
 
-Push `taiga/<slug>/backlog.yaml` to Taiga in four moves: **plan**, show it, **confirm**, **apply**. The `taigent` CLI makes every write. It matches items by their `src:<key>` tag (re-running is safe), never deletes anything, and leaves status, assignee, sprint and points to the people doing the work.
+Push `taiga/<slug>/backlog.yaml` to Taiga in five moves: **plan**, ask the **on-create values** of the new stories and tasks, show the plan, **confirm**, **apply**. The `taigent` CLI makes every write. It matches items by their `src:<key>` tag (re-running is safe), never deletes anything, and writes status, assignee and estimate only once, when it creates an item (`on_create`, conventions §6.5); after that they belong to the people doing the work.
 
 ## 0. Check the setup
 
@@ -51,7 +51,7 @@ Skip this step when `taiga/<slug>/preview.md` does not exist.
 6. Check that nothing was lost: run `npx taigent preview --project <slug> --out taiga/<slug>/.preview/now.md`, then `git diff --no-index --ignore-cr-at-eol -- taiga/<slug>/.preview/now.md taiga/<slug>/preview.md`. The only hunks left must be the edits you left out on purpose (and the summary counts of added items); carry over any other one and repeat from 5.
 7. Make both copies match the manifest: `npx taigent preview --project <slug> --out taiga/<slug>/preview.md`, then `npx taigent preview --project <slug> --out taiga/<slug>/.preview/base.md`.
 
-Done when the BA's edits are in `backlog.yaml`, validate exits 0 and both copies match it. Keep the list of changed fields per key (`field: from → to`) for step 4.
+Done when the BA's edits are in `backlog.yaml`, validate exits 0 and both copies match it. Keep the list of changed fields per key (`field: from → to`) for step 5.
 
 ## 3. Plan
 
@@ -63,19 +63,35 @@ Run `npx taigent plan --project <slug>`.
 - **Exit 6**: some items are blocked (`remote-edit`, `both-edited` or `unknown`). Never run `apply --yes` while plan has blocked items. Show the `blocked` list (`npx taigent plan --project <slug> --json`: each item's `kind` and `fields`) and settle every item with the user exactly as step 3 of `taiga-plan-backlog` (Settle blocked items) says, with `npx taigent pull`; a story rewritten after a pull parse failure goes back to review instead of being applied. Then return to step 3.
 - **Exit 2 or 5**: show the error (missing variable, login refused, unknown project, Taiga unreachable) and stop. For a missing `TAIGA_*` variable or a refused login, name `taiga-setup` as the fix; for an unknown project, `taiga-bootstrap-project`.
 
-## 4. Show the plan and ask
+## 4. Ask the on-create values
+
+Run `npx taigent plan --project <slug> --json` and take every `create` operation of `type` `story` or `task`. None: go to step 5.
+
+Run `npx taigent projects --project <slug> --json` for the names the project accepts: `storyStatuses`, `taskStatuses`, `members`, `pointsRoles` with `points`, and `customAttributes`. The estimate follows the project's practice: story points by role (`points`, one role per kind of work, e.g. `Back` for backend work, `Front` for frontend work) when it has `pointsRoles`, and an hour attribute on tasks (e.g. `Estimate` in `customAttributes.task`, as in projects run in sprints) when it has one.
+
+Ask the user, in one message, for each new story and task (`#key subject`):
+
+- **Status**: always ask; propose the project's first status (`New`) unless the request says otherwise (work already done: the closed status).
+- **Assignee**: a username from `members`, several for a story; may be left empty (a BA defines the work, a developer takes it later).
+- **Estimate**: points per role for a story, the hour attribute for a task; may be left empty (the developer estimates later on Taiga).
+
+Items the user already gave values for in this conversation: propose those and ask only for confirmation. Write the answers into each item's `on_create` (`status`, `assignee`, story `points`, `custom_attributes`), leaving out what the user left empty; an attribute already under the item's own `custom_attributes` stays there. Run `npx taigent validate --project <slug>` until exit 0, then `npx taigent plan --project <slug>` again: exit 4 with rule `on-create-value` names a value the project lacks (its message lists the valid ones); fix it with the user and plan again.
+
+Done when every new story and task has `on_create` with at least its status, and plan exits 3.
+
+## 5. Show the plan and ask
 
 When step 2 carried edits, first list them per key (`field: from → to`) and the edits left out.
 
-Show the plan output exactly as printed: every `create`, `update` and `link` line, the orphans, the stale links and the summary line. When it has `update` lines, also run `npx taigent plan --project <slug> --json` and show each update's `changes` as `field: from → to` (an issue's `type`, `severity` and `priority` hold ids: show their `names`). Orphans are items on Taiga whose key left the manifest; stale links are stories linked on Taiga to an epic other than their manifest epic. `taigent` keeps both on Taiga as they are, so say that.
+Show the plan output exactly as printed: every `create`, `update` and `link` line (a create shows its `[on create: …]` values), the orphans, the stale links and the summary line. When it has `update` lines, also run `npx taigent plan --project <slug> --json` and show each update's `changes` as `field: from → to` (an issue's `type`, `severity` and `priority` hold ids: show their `names`). Orphans are items on Taiga whose key left the manifest; stale links are stories linked on Taiga to an epic other than their manifest epic. `taigent` keeps both on Taiga as they are, so say that.
 
 Then ask: "Apply these changes to Taiga project `<slug>`?" and end your turn. Go on only when the user explicitly confirms this plan; any other reply ends the skill with Taiga untouched.
 
-## 5. Apply
+## 6. Apply
 
 After the confirmation:
 
-1. Run `npx taigent plan --project <slug>` again. When its operations differ from the plan the user confirmed (the manifest or Taiga changed meanwhile), show the new plan and return to step 4.
+1. Run `npx taigent plan --project <slug>` again. When its operations differ from the plan the user confirmed (the manifest or Taiga changed meanwhile), show the new plan and return to step 5.
 2. Run `npx taigent apply --project <slug> --yes`.
 
 Done when apply exits 0.
@@ -84,7 +100,7 @@ Done when apply exits 0.
 - **Exit 5, conflict**: an item changed on Taiga during apply; nothing was overwritten. Show the message and return to step 3.
 - **Other exit 5**: show the message. Apply resumes where it stopped, so the user can re-run this skill once the cause is fixed.
 
-## 6. Report
+## 7. Report
 
 Report apply's summary line (created, updated, linked, unchanged) and remind the user to commit `taiga/<slug>/state.json` together with the manifest. When `preview.md` exists, refresh both copies as in step 2.7 (the items now show their Taiga refs), and remind the user that `preview.md` and `.preview/` are working copies, not to be committed.
 

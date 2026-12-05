@@ -46,14 +46,18 @@ Thao tác **ghi** lên Taiga chỉ đi qua CLI `taigent`. MCP Taiga chỉ dùng 
      rồi mới `plan`. Không commit `preview.md` và `.preview/`: đó là bản làm việc.
    - Người dùng duyệt diff manifest trong git như duyệt code, rồi chạy (hoặc để agent chạy)
      `taigent plan --project <slug>` để xem chính xác những gì sẽ đổi trên Taiga (exit 3 = có thay đổi).
+   - Trước khi apply, agent hỏi người dùng status (luôn hỏi), người làm và estimate (được để trống) của từng story và
+     task **sắp tạo**, rồi ghi vào `on_create` của item (§6.5). `on_create` không thuộc digest review nên không làm
+     verdict thành stale.
 3. **Apply (chỉ sau khi người dùng đồng ý tường minh).** `taigent apply --project <slug> --yes`, rồi commit
    `state.json` cùng manifest. Agent **không bao giờ** tự thêm `--yes` khi người dùng chưa đồng ý. Approve trong
    `review.yaml` **không** phải là đồng ý apply: `plan`/`apply` bỏ qua `review.yaml`, và apply vẫn cần người dùng đồng
    ý tường minh.
 
 `plan` và `apply` từ chối manifest sai quy ước với exit 4 và không ghi gì lên Taiga. Riêng rule `story-format` cho
-story sắp được tạo (§6.2), rule `issue-value` (§6.4) và rule `item-ref` (§5) được kiểm sau khi đọc Taiga, vì chỉ
-Taiga biết story nào là mới, project có những giá trị issue nào và mỗi `ref` là item nào. Chạy lại `apply` luôn an
+story sắp được tạo (§6.2), rule `issue-value` (§6.4), rule `on-create-value` (§6.5) và rule `item-ref` (§5) được kiểm
+sau khi đọc Taiga, vì chỉ Taiga biết story nào là mới, project có những giá trị issue, status, thành viên, role và
+points nào, và mỗi `ref` là item nào. Chạy lại `apply` luôn an
 toàn: item đã có thì bỏ qua (khớp theo tag `src:<key>`), và CLI không bao giờ xoá gì trên Taiga.
 Item bị sửa trên Taiga sau lần apply trước (remote edit), bị sửa khác nhau ở cả hai bên (both edited, `both-edited`),
 hoặc chưa có baseline trong `state.json` mà khác manifest (unknown) thì bị chặn: `plan` liệt kê chúng kèm giá trị từng
@@ -213,8 +217,9 @@ releases:
 
 ## 6. Mẫu mô tả story, task và issue
 
-Manifest không có field status, assignee, sprint hay points. Các field đó thuộc về người làm và `apply` không
-ghi đè chúng.
+Manifest không quản lý status, assignee, sprint hay points: các field đó thuộc về người làm, `apply` không so sánh
+và không ghi đè chúng. Ngoại lệ duy nhất là `on_create` (§6.5): status, người làm và estimate mà `apply` ghi **một
+lần**, lúc tạo story hoặc task.
 
 > **Sprint:** người làm có thể tạo và xếp sprint bằng CLI, chỉ qua `taigent sprint create` (tạo milestone) và
 > `taigent sprint add` (đưa user story có sẵn vào sprint), cả hai cần `--yes`; xem [docs/cli.md](../cli.md#sprint).
@@ -402,7 +407,36 @@ MCP đọc `getIssue`, hoặc chạy `taigent plan`: tên không có trên proje
 
 Issue bỏ khỏi manifest không bị xoá trên Taiga; `plan` báo nó là mồ côi như các item khác.
 
-### 6.5 Nguồn tham khảo
+### 6.5 Giá trị lúc tạo (`on_create`)
+
+Story và task có thể có `on_create` ([ADR 0008](../adr/0008-on-create-values.md)): những giá trị của người làm mà
+`apply` gửi kèm khi **tạo** item, đúng một lần. Item đã có trên Taiga thì `on_create` bị bỏ qua: không so sánh,
+không vào baseline hay digest review, không chặn item, không ghi lại. Muốn đổi sau đó thì đổi trên Taiga (hoặc
+`taigent status` với ticket của chính mình).
+
+```yaml
+on_create:
+  status: Ready                   # tên status (không phân biệt hoa/thường) hoặc slug, của story (task) trong project
+  assignee: son.do                # username thành viên project; story nhận cả danh sách, người đầu là người làm chính
+  points: { Back: 5, Front: 3 }   # chỉ story: tên role → giá trị points của project (Kanban, hoặc story của Scrum)
+  custom_attributes:              # giá trị ghi một lần, ví dụ Estimate (giờ) của task trong project chạy sprint
+    Estimate: 6
+```
+
+- Mọi field đều tuỳ chọn. Trước khi apply, agent **luôn hỏi status** của từng story/task sắp tạo; người làm và
+  estimate thì hỏi, nhưng được để trống: BA định nghĩa việc, dev estimate sau trên Taiga.
+- Estimate theo cách project đang dùng: story points theo role (`points`, chỉ role có points được tính), hoặc
+  custom attribute giờ của task (`Estimate`, như SD-AQUA PURE). `taigent projects --project <slug>` liệt kê status,
+  thành viên, role có points, thang points và custom attribute của project.
+- `on_create` không thay cho `custom_attributes` của item: một attribute chỉ khai báo ở một trong hai chỗ.
+
+| Rule | Quy tắc |
+|---|---|
+| `known-field` / `required` / `type` | `on_create` chỉ có `status` (chuỗi không rỗng), `assignee` (username; story nhận danh sách không rỗng), `points` (chỉ story: role → số ≥ 0) và `custom_attributes` (kiểm offline). |
+| `on-create` | Một username lặp lại trong `assignee`, hoặc một attribute khai báo cả trong `custom_attributes` của item lẫn trong `on_create` (kiểm offline). |
+| `on-create-value` | Status, username, role (phải có points được tính), giá trị points và tên attribute của item **sắp tạo** có trên project. Kiểm sau khi đọc Taiga: `plan`/`apply` thoát exit 4 và không ghi gì, lỗi trỏ tới `<item>.on_create.<field>`. |
+
+### 6.6 Nguồn tham khảo
 
 - Mike Cohn, *User Stories Applied* (2004): format As a / I want to / so that.
 - Gherkin (Cucumber): Given / When / Then.

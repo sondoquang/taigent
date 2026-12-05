@@ -151,6 +151,12 @@ export interface NewItem {
   type?: number;
   severity?: number;
   priority?: number;
+  /** Stories and tasks (`on_create`): status id, main assignee id; stories also every assignee id and points. */
+  status?: number;
+  assigned_to?: number;
+  assigned_users?: number[];
+  /** Stories only: role id → points id (Taiga's "dictionary of points"). */
+  points?: Record<string, number>;
 }
 
 /**
@@ -263,6 +269,15 @@ export interface TaigaRole {
   id: number;
   name: string;
   slug: string;
+  /** Whether a story's points for this role count in its total (`computable`; Product Owner and Stakeholder do not). */
+  computable: boolean;
+}
+
+/** One points value of a project's estimation scale (`points` of the project detail), e.g. `1/2` = 0.5; `?` is null. */
+export interface TaigaPointsValue {
+  id: number;
+  name: string;
+  value: number | null;
 }
 
 export interface TaigaProjectTemplate {
@@ -291,6 +306,10 @@ export interface TaigaProjectDetail {
   /** Active members (accepted memberships). */
   members: { id: number; username: string }[];
   customAttributes: Record<ItemType, TaigaCustomAttribute[]>;
+  /** The estimation scale of the project's stories, in Taiga's order. */
+  points: TaigaPointsValue[];
+  /** The user story and task statuses (`us_statuses`, `task_statuses`), in Taiga's order. */
+  statuses: { story: TaigaStatus[]; task: TaigaStatus[] };
 }
 
 export interface TaigaMembership {
@@ -706,13 +725,31 @@ function parseProjectDetail(raw: unknown): TaigaProjectDetail {
     tagsColors,
     roles: list(r.roles ?? [], 'project roles').map((role) => {
       const x = record(role, 'role');
-      return { id: field(x, 'id', 'number', 'role'), name: field(x, 'name', 'string', 'role'), slug: field(x, 'slug', 'string', 'role') };
+      return { id: field(x, 'id', 'number', 'role'), name: field(x, 'name', 'string', 'role'), slug: field(x, 'slug', 'string', 'role'), computable: x.computable !== false };
     }),
     members: list(r.members ?? [], 'project members').map((member) => {
       const x = record(member, 'member');
       return { id: field(x, 'id', 'number', 'member'), username: field(x, 'username', 'string', 'member') };
     }),
     customAttributes: parseCustomAttributes(r),
+    points: list(r.points ?? [], 'project points').map((point) => {
+      const x = record(point, 'points value');
+      return { id: field(x, 'id', 'number', 'points value'), name: field(x, 'name', 'string', 'points value'), value: typeof x.value === 'number' ? x.value : null };
+    }),
+    statuses: {
+      story: list(r.us_statuses ?? [], 'user story statuses').map((status) => parseStatus(status, 'user story status')),
+      task: list(r.task_statuses ?? [], 'task statuses').map((status) => parseStatus(status, 'task status')),
+    },
+  };
+}
+
+function parseStatus(raw: unknown, what: string): TaigaStatus {
+  const r = record(raw, what);
+  return {
+    id: field(r, 'id', 'number', what),
+    name: field(r, 'name', 'string', what),
+    slug: field(r, 'slug', 'string', what),
+    isClosed: field(r, 'is_closed', 'boolean', what),
   };
 }
 
@@ -1014,15 +1051,7 @@ export class TaigaClient {
   async listStatuses(type: ItemType, projectId: number): Promise<TaigaStatus[]> {
     const what = `${TAIGA_ITEM[type].what} status`;
     const raw = await this.#request('GET', `/${TAIGA_ITEM[type].attributes}-statuses`, { query: { project: projectId } });
-    return parseList(raw, what, (item) => {
-      const r = record(item, what);
-      return {
-        id: field(r, 'id', 'number', what),
-        name: field(r, 'name', 'string', what),
-        slug: field(r, 'slug', 'string', what),
-        isClosed: field(r, 'is_closed', 'boolean', what),
-      };
-    });
+    return parseList(raw, what, (item) => parseStatus(item, what));
   }
 
   /** Every user story of a project, open and closed, with its sprint, block flag, points, assignees and dates. */

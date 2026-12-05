@@ -68,6 +68,7 @@ Shape every epic, story, task and issue per conventions §4–§6, and write sub
 
 - Every **new** story uses the user story format (§6.1): `subject` is the Summary, plus `use_case` and `scenarios` (one or more Given, exactly one When, exactly one Then per scenario). `plan` exits 4 with rule `story-format` for a new story in the legacy format. Run the §6.1 quality check, and split a story that needs several When/Then or carries several goals.
 - An **existing** story keeps its current format (the legacy format, `description` + `acceptance_criteria`, §6.2) when you edit it, unless the user asks to convert it; a conversion rewrites its Taiga description, so name it in your report.
+- The status, assignee and estimate of a new story or task go in its `on_create` (§6.5), written once at creation. `taiga-apply-backlog` asks them just before apply; write `on_create` here only with values the user stated, and keep an existing `on_create` as it is.
 
 Issues (conventions §6.4): `subject` states the symptom; `description` follows the "Steps to reproduce / Expected / Actual" template for a bug; `type`, `severity` and `priority` are the exact names of the project's values (§6.4 says how to choose them; the default templates have `Bug`/`Question`/`Enhancement`, `Wishlist`…`Critical`, `Low`/`Normal`/`High`). Never write a status, assignee or sprint: people set them on Taiga. When the spec does not say how severe or urgent a bug is, pick per §6.4 and name your choice in the report.
 

@@ -12,7 +12,7 @@ import { parseDay } from './days.ts';
 import { ExitCode } from './exit-codes.ts';
 import { describeAppliedOperation, executePlan } from './executor.ts';
 import { errorMessage } from './guards.ts';
-import { legacyStoryCreatesError, unknownIssueValuesError, type Backlog } from './manifest/backlog.ts';
+import { legacyStoryCreatesError, unknownIssueValuesError, unresolvedOnCreateError, type Backlog } from './manifest/backlog.ts';
 import { KEY_PATTERN, PROJECT_SLUG_PATTERN } from './manifest/conventions.ts';
 import { ManifestError, type ManifestIssue } from './manifest/errors.ts';
 import { manifestsRoot, projectLayout, type ProjectLayout } from './manifest/layout.ts';
@@ -31,6 +31,7 @@ import {
   buildPlan,
   describePlanOperation,
   LegacyStoryCreateError,
+  OnCreateValueError,
   RefMismatchError,
   UnknownIssueValueError,
   type BlockedItem,
@@ -1008,6 +1009,7 @@ async function readPlan(run: Run): Promise<{ layout: ProjectLayout; backlog: Bac
     }
     if (error instanceof LegacyStoryCreateError) throw legacyStoryCreatesError(layout.backlog, error.stories);
     if (error instanceof UnknownIssueValueError) throw unknownIssueValuesError(layout.backlog, error.values);
+    if (error instanceof OnCreateValueError) throw unresolvedOnCreateError(layout.backlog, error.values);
     throw error;
   }
 }

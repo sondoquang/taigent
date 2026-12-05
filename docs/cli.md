@@ -106,11 +106,17 @@ epics:
         tags: [type:feature]
         custom_attributes:                           # optional, on epics, stories, tasks and issues
           Due note: before launch                    # attribute name (as on Taiga) → string, number or boolean
+        on_create:                                   # optional, stories and tasks: written once, when apply creates the item
+          status: Ready                              # a status name (any case) or slug of the project
+          assignee: [an.nguyen, binh.tran]           # a username, or (stories) a list: the first is the main assignee
+          points: { Back: 5, Front: 3 }              # stories only: role name → points value of the project
+          custom_attributes: { Spent Time: 2 }       # attribute values written once, never compared
         tasks:                                       # optional; created under this story
           - key: AUTH-LOGIN-API
             subject: Login endpoint
             description: POST /login returns a session.   # optional
             tags: []                                      # optional
+            on_create: { status: In progress, assignee: an.nguyen, custom_attributes: { Estimate: 6 } }
 issues:                                                   # optional; bugs, questions, enhancements outside the epic tree
   - key: BUG-LONG-PASSWORD
     subject: Login fails with a 100-character password
@@ -125,8 +131,18 @@ issues:                                                   # optional; bugs, ques
       Found in: 1.2.0
 ```
 
-Unknown fields are rejected, also inside `use_case` and inside a scenario (there is no status, assignee, sprint or
-points field: those belong to the people doing the work).
+Unknown fields are rejected, also inside `use_case`, inside a scenario and inside `on_create` (there is no managed
+status, assignee, sprint or points field: those belong to the people doing the work, see `on_create` below).
+
+`on_create`, on a story or task ([ADR 0008](adr/0008-on-create-values.md)), holds the status, assignees, estimate and
+attribute values `apply` sends **once**, with the create; every field is optional. After the item exists `on_create`
+is ignored: never compared, never in the baseline or the review digest, never written again, so people change those
+values on Taiga freely. Offline, `validate` checks its shape: `status` a non-empty string (`required`), `assignee` a
+username, or for a story a non-empty list of distinct usernames (a list on a task, or another type: `type`; a name
+listed twice: `on-create`), `points` (stories only, else `known-field`) a mapping of role to a number 0 or more
+(`type`), `custom_attributes` like an item's, without a name the item's own `custom_attributes` also declares
+(`on-create`). `plan` checks the names against the project only for items it creates (see
+[Reconciliation](#reconciliation)). `taigent projects --project <slug>` lists the names it accepts.
 
 `ref`, on an epic, story, task or issue, is the Taiga ref of the hand-made item the backlog item adopts
 ([Adopt](#adopt) writes it). It is a positive integer (else `type`) and names one backlog item only (rule
@@ -315,14 +331,26 @@ run after upgrading shows items applied earlier that differ from Taiga as `unkno
   read only when the backlog has issues). A name the project does not define makes them exit 4 (kind `validation`),
   with one issue `{file, path: issues[i].<field>, rule: issue-value}` per unknown name (its message lists the names
   that exist), and write nothing.
+- **On create**: the `on_create` of a story or task to create is resolved against the project detail
+  (`GET /projects/by_slug`: `us_statuses`/`task_statuses`, `members`, `roles`, `points`, custom attributes): the status
+  by name (trimmed, any case) or slug, each assignee by username (any case), each points role by name or slug among
+  the roles whose points count (`computable`) and its value to the project's points value equal to it, each attribute
+  by exact name. The create sends `status`, `assigned_to` (the first assignee), for a story `assigned_users` and
+  `points` (role id → points id), and apply writes the attribute values right after, with the item's other declared
+  ones. A name the project does not define makes `plan` and `apply` exit 4 (kind `validation`) with one issue
+  `{file, path: <item>.on_create.<field>, rule: on-create-value}` per name (`points.<role>`,
+  `custom_attributes.<name>`; its message lists what exists), and write nothing. The create operation shows the
+  values as Taiga names them in `on_create` (`status`, `assignees`, `points` by role name, `custom_attributes`), its
+  ids in `fields`; an item already on Taiga is never checked.
 - **Link**: a story is linked to its epic with `POST /epics/{id}/related_userstories`, after
   `GET /epics/{id}/related_userstories` (read for every epic with a `src:` tag) shows the link is missing. Existing
   links are never removed.
 - **Update**: apply manages only `subject`, `description` and `tags`, a task's parent story, and an issue's `type`,
   `severity` and `priority`. When they differ from the manifest it PATCHes them with the item's current `version`
   (OCC). Tags are only added: tags people put on Taiga stay, and removing a tag from the manifest does not remove it
-  from Taiga. Status, assignee, sprint, points and ordering are never sent: a new issue gets the project's default
-  status on Taiga, and the status, assignee and sprint people set on it stay.
+  from Taiga. Status, assignee, sprint, points and ordering are never sent on an update: a new issue gets the
+  project's default status on Taiga, a new story or task its `on_create` values (if any), and the status, assignee and
+  sprint people set on it stay.
 - **Moves**: a task placed under another story in the manifest is an `update` with `changes.parent`; apply PATCHes
   `{user_story, version}` (taiga-back then puts the task in that story's sprint, `TaskViewSet.pre_save`). A story
   placed under another epic gets a `link` to the new epic; a story can belong to several epics on Taiga
@@ -432,7 +460,10 @@ command prints the same operations, writes nothing and exits 2 when there are ch
 }
 ```
 
-`create.parent` is the epic key (story) or story key (task); issues have none. An issue's `create.fields` also hold the
+`create.parent` is the epic key (story) or story key (task); issues have none. A story's or task's `create.fields`
+hold the ids its `on_create` resolved to (`status`, `assigned_to`, `assigned_users`, `points`) and `create.on_create`
+the same values by name (see [Reconciliation](#reconciliation)); the text form appends them as
+`[on create: status Ready; assignee an.nguyen; points Back 5; Estimate: 6]`. An issue's `create.fields` also hold the
 ids of its `type`, `severity` and `priority`, and its `update.changes` may hold `type`, `severity` and `priority` as
 `{ from: <id> | null, to: <id>, names: { from: "<name>" | null, to: "<name>" } }` (apply sends `to`; the text form
 shows the names, e.g. `type (Question -> Enhancement)`). `update.changes` holds only the fields that differ; a
@@ -462,8 +493,9 @@ names the item, nothing was overwritten, and re-running `plan` shows the new sta
 `apply --yes` refused because of blocked items, listed in `blocked` with the shape of the plan's; nothing was written.
 The text form is `<file>: <path>: <message> [<rule>]`. `plan`/`apply` validate the whole project directory the
 same way (and require `backlog.yaml`) before contacting Taiga; after reading Taiga they also refuse a `ref` that does
-not match Taiga (rule `item-ref`), a story to create in the legacy format (rule `story-format`) and an issue value the
-project does not define (rule `issue-value`), see [Reconciliation](#reconciliation), still before any write.
+not match Taiga (rule `item-ref`), a story to create in the legacy format (rule `story-format`), an issue value the
+project does not define (rule `issue-value`) and an `on_create` name of an item to create the project does not define
+(rule `on-create-value`), see [Reconciliation](#reconciliation), still before any write.
 
 ## Review
 
@@ -710,10 +742,12 @@ admin (bootstrap needs it) and whether the repository holds its manifest directo
 
 `taigent projects --project <slug> [--json]` reads one project the user can see (exit 5 when there is none), the
 names of its issue types, severities and priorities, in Taiga's order (`GET /issue-types`, `/severities`,
-`/priorities`): the values an issue of `backlog.yaml` may name; and its user story statuses, in Taiga's order
-(`GET /userstory-statuses`): the statuses [`status`](#status-and-comment) accepts, with whether moving a ticket there
-closes it. `--json` prints
-`{ "project": { "id", "slug", "name", "admin", "manifest" }, "issueTypes": ["Bug", …], "severities": […], "priorities": […], "storyStatuses": [{ "name": "New", "isClosed": false }, …] }`.
+`/priorities`): the values an issue of `backlog.yaml` may name; and from the project detail its user story and task
+statuses, in Taiga's order: the statuses [`status`](#status-and-comment) (stories) and `on_create.status` accept, with
+whether moving an item there closes it; its members' usernames, the roles a story's points count for, its points
+scale without `?`, and the names of its user story and task custom attributes: what an `on_create` may name.
+`--json` prints
+`{ "project": { "id", "slug", "name", "admin", "manifest" }, "issueTypes": ["Bug", …], "severities": […], "priorities": […], "storyStatuses": [{ "name": "New", "isClosed": false }, …], "taskStatuses": […], "members": ["an.nguyen", …], "pointsRoles": ["UX", "Design", "Front", "Back"], "points": [{ "name": "1/2", "value": 0.5 }, …], "customAttributes": { "story": ["Spent Time"], "task": ["Estimate"] } }`.
 
 Read-only: it never writes to Taiga or to the repository. Errors are those of every command that reads Taiga: exit 2
 when not logged in, exit 5 when Taiga refuses the login (kind `taiga`) or cannot be reached.
@@ -1934,7 +1968,7 @@ skill checks all of it and names each fix.
 | Taiga client | `src/taiga/client.ts` | `TaigaClient` (all HTTP, `x-disable-pagination`, PATCH with `version`; item methods keyed by `ItemType`: `listItems`/`createItem`/`updateItem`, `getAttributeValues`/`updateAttributeValues`, `listAttachments`/`uploadAttachment`, `listStatuses(type, projectId)`; `listIssueValues(field, projectId)` for an issue's type, severity and priority; `listAssignedStories` for `tickets`, `editStory` (status, sprint, due date, comment) for `status`, `comment`, `due` and `sprint add`; `listMemberProjects(userId)` for `projects`; `listStories`, `listMilestones`, `getMilestoneStats` for `report`, and `listProjectTasks` for `metrics`; `login`/`refresh` token pairs, `createApplicationToken`/`deleteApplicationTokens`; a `TaigaAuthorizer` option for the stored login), the only place that maps item types and issue value fields to Taiga's endpoint and field names (`TAIGA_ITEM`, `TAIGA_ISSUE_VALUES`), `TaigaError`, `TaigaAuthError` (`credential`: `token`, `password` or `login`), `TaigaConflictError` (OCC refusal; `key` set by the command that planned the write) |
 | Remote reader | `src/remote.ts` | `readBacklogRemote(backlog, client, slug)`: reads the project, its items, epic links (of epics tagged `src:` or adopted by `ref`), issue values (when the backlog has issues) and attribute values `buildPlan` needs |
 | Managed values | `src/managed.ts` | pure `manifestManagedValues(entry)` and `remoteManagedValues(type, item, remote, attributes, backlogKey)` → `ManagedValues` (plain JSON, also the baseline stored in `state.json`): the fields taigent owns on an item (subject, description, `type:`/`area:` tags, declared custom attributes, an issue's type/severity/priority names, a task's story key, a story's epic keys), projected the same way from the manifest and from Taiga (`backlogKey`, from `backlogKeyOf(backlog)`, resolves a Taiga item to its backlog key: its `src:` tag, else the backlog item naming its `ref`; shared by plan, preview and adopt); `snapshotManagedValues(type, item, manifest, baseline, backlogKey)` projects a `snapshot.json` item the same way (custom attributes taken from the baseline); `differingFields(manifest, remote)` (tags and epic links additive), `remoteEditedFields(baseline, remote, manifest)` (what changed on Taiga since the baseline), `blockedFields(manifest, remote, baseline)` → `{ kind: BlockedKind, fields }` or undefined (the three-way table of [Baseline and remote edits](#baseline-and-remote-edits), shared by `plan` and `preview`), `keyOf(item)`, `isSrcTag(tag)`, `managedTags(tags)`, `issueValueName(values, id)`. Status, assignee, sprint, points and unprefixed tags are outside the projection |
-| Planner | `src/planner.ts` | pure `buildPlan(backlog, remote, state)` (`state`: `items` and `adopted` of `state.json`, whose baselines count via `recordedBaseline(entry, type, id)` of `src/manifest/state.ts`) → `{ plan, baselines, counterparts }` (operations `create`, `update`, `adopt`, `link`, `skip`, orphans, stale links, blocked items and `handMadeChildren`, plus the baseline apply records per key, adopted items included, and `counterparts`: the Taiga item each backlog item is or adopts (`adopting`) with both sides' managed values, for `pull`), or `RefMismatchError` naming the backlog items whose `ref` does not match Taiga (reported as `item-ref` issues of `backlog.yaml`), `LegacyStoryCreateError` naming the stories it would create in the legacy format (the CLI reports them as `story-format` issues of `backlog.yaml`), or `UnknownIssueValueError` naming the issue values the project does not define (reported as `issue-value` issues), `describePlanOperation`, `srcTag(key)` |
+| Planner | `src/planner.ts` | pure `buildPlan(backlog, remote, state)` (`state`: `items` and `adopted` of `state.json`, whose baselines count via `recordedBaseline(entry, type, id)` of `src/manifest/state.ts`) → `{ plan, baselines, counterparts }` (operations `create`, `update`, `adopt`, `link`, `skip`, orphans, stale links, blocked items and `handMadeChildren`, plus the baseline apply records per key, adopted items included, and `counterparts`: the Taiga item each backlog item is or adopts (`adopting`) with both sides' managed values, for `pull`), or `RefMismatchError` naming the backlog items whose `ref` does not match Taiga (reported as `item-ref` issues of `backlog.yaml`), `LegacyStoryCreateError` naming the stories it would create in the legacy format (the CLI reports them as `story-format` issues of `backlog.yaml`), `UnknownIssueValueError` naming the issue values the project does not define (reported as `issue-value` issues), or `OnCreateValueError` naming the `on_create` names of items to create the project does not define (reported as `on-create-value` issues), `describePlanOperation`, `srcTag(key)` |
 | Adopt | `src/adopt.ts` | `adoptItem(dir, slug, client, { ref, key, parent? })` → `AdoptResult` (writes `backlog.yaml` through `saveItem` and the copied Taiga values under `adopted` in `state.json`, never Taiga), `AdoptError` (exit 2), `ManifestChangedError` (exit 2, from `src/backlog-write.ts`): the `adopt` command; one case per item type in `backlogItem`, `parent` (`{ type: 'epic' \| 'story', key }`) required for a story and a task |
 | Pull | `src/pull.ts` | `pullItems(layout, backlog, planned, { key?, keepManifest, baseDigest })` → `PullReport` (writes `backlog.yaml` through `saveItems`, refused when it changed since `baseDigest`, read before Taiga, and the baselines of `state.json`, never Taiga), `PullError` (exit 4, kind `pull`), `PullKeyError` and `ManifestChangedError` (exit 2): the `pull` command |
 | Story template | `src/story-template.ts` | pure `storyDescription(story)`: the description apply writes for a story, shared by the planner and `preview`; pure `parseStoryDescription(text, format)`, its inverse for `pull` (undefined unless the parse renders `text` again exactly) |
@@ -1947,7 +1981,7 @@ skill checks all of it and names each fix.
 | Skills | `src/skills.ts` | `compareSkills(root)`, `syncSkills(root)`: the Taigent skills (`taiga-*`, `prd-to-taiga`, `ask-taigent`), `.agents/skills/` → `.claude/skills/`; `compareSkillDirs(source, target, content?)` (file by file, `same` included) and `copySkills(source, target, comparison, content?)` for any two directories, a copy holding what `content` makes of each source file (setup: `stampSkillVersion`; `skillVersion` reads it back) |
 | Setup | `src/setup.ts` | `setupUser(home, { dryRun })` and `setupProject(root, { dryRun })` → `SetupReport` (`files: [{ path, status }]`, `clients` for `setupUser`), `SetupError` (exit 2): the offline file part of `setup` and `setup --project` (`FilePlan` plans every file before the first write and writes each with `writeAtomic`, each skill stamped with the running version; `USER_CLIENTS` lists each client's label, marker, skills directory and MCP config, and how it ranks a project copy against them; `mcpServer` builds each scope's `taiga` entry, JSON and Codex table, from one command line), copying from the running package (`src/`'s parent: the repository, or `node_modules/taigent` when installed); `mcpCheckTarget(scope, root)` → the command line setup wrote and the fix when it cannot start, or why there is nothing to start yet; `checkInstall(home, cwd)` → `InstallCheck` (`taigentVersion`, `outdatedSkills`, `duplicates`). `runSetup` in `src/cli.ts` runs the files, `setupLogin` (`interactiveLogin`, as `taigent login`, then `whoami`), `setupMcpCheck` (`checkMcp`) and `checkInstall`, then prints the report |
 | Tickets | `src/tickets.ts` | `dayRange(from, to)`, `readTickets(client, range, now, project?)` → `TicketsReport` (finishing days from each finished ticket's history through `metrics/history.ts` and `historyStatusName`), `formatTicketsText`: the read-only `tickets` command |
-| Projects | `src/projects.ts` | `readProjects(client, manifestsRoot)` → `ProjectsReport`, `readProjectDetail(client, slug, manifestsRoot)` → `ProjectDetailReport` (issue values and `storyStatuses`), `formatProjectsText`, `formatProjectDetailText`: the read-only `projects` command |
+| Projects | `src/projects.ts` | `readProjects(client, manifestsRoot)` → `ProjectsReport`, `readProjectDetail(client, slug, manifestsRoot)` → `ProjectDetailReport` (issue values, story and task statuses, members, points roles and scale, custom attribute names), `formatProjectsText`, `formatProjectDetailText`: the read-only `projects` command |
 | Report | `src/report.ts` | `readProjectReport(client, slug)` → `ProjectReport` (sprints, epics, `noEpic`, `outsideSprints`), `formatProjectReportText`: the read-only `report` command; the tables come from `readReportExtras` (sprint stats, epics and their stories, `TAIGA_CONCURRENCY` requests at a time) and the pure `reportTables(source)` → `ReportTables` / `formatReportTablesText`, which `metrics` reuses for `productOwner.report` |
 | Snapshot | `src/snapshot.ts` | `readSnapshot(client, slug)` → `Snapshot` (GET only), `writeSnapshot(path, snapshot)`, `readSnapshotFile(path)` (undefined without one; `preview` reads it), `summarizeSnapshot`, `formatSnapshotText`: the read-only `snapshot` command; the file is `projectLayout(...).snapshot` (`SNAPSHOT_FILE` in `src/manifest/layout.ts`) |
 | Metrics | `src/metrics/` | the read-only `metrics` command: `readSnapshot(client, slug, cacheDir?)` → `MetricsSnapshot`, all I/O (`snapshot.ts`; `ProjectNotFoundError`, exit 2), with `history`: each story's, task's and bug's `TaigaHistoryEntry[]` (status and sprint changes, whether the description changed, oldest first) read by `readHistories` (`history.ts`: `client.listHistory(type, id)`, 8 at a time and none started after one fails, and the `--cache-dir` file keyed by API URL, project, type and id, hit while the item's fingerprint (`modified_date`, status, sprint, closed flag and date: `fingerprint` in `snapshot.ts`) is unchanged, written with `writeAtomic`; `HistoryCacheError`, exit 2); `readReleases(dir, slug)` → the `releases` of project.yaml (`releases.ts`); `readBacklogData(dir, slug)` → `BacklogData` (`backlog.ts`: the `buildPreview` of the manifests, or why there is none: `missing`, `invalid` with the issues); pure `computeMetrics(snapshot, local, now)` → `MetricsReport` (`compute.ts`), which builds the `MetricsContext` (`context.ts`: local data `MetricsLocal`, periods, work items, `notes` for warnings and unavailable metrics) and calls one module per Role section (`developer.ts`, `bugs.ts` for `developer.bugs` and `productOwner.bugTrend`, `releases.ts` for `productOwner.releaseBurndown`, `product-owner.ts` for the rest of `productOwner`: current sprint, velocity, planned, scope change (`sprint-scope.ts`: each story's sprint over time from its sprint changes), health and `report`'s tables, `business-analyst.ts` for `businessAnalyst`); periods (`periods.ts`), work items closed by status flag, with the day they first entered In progress, and `historyStatusName`, how every metric names a status of a history (`work.ts`), `formatMetricsText` (`text.ts`, each section formats its own lines) |
@@ -2016,7 +2050,10 @@ Fake API used by the tests (`FakeTaiga` in `test/support/fake-taiga.ts`):
   Spent Time: `addCustomAttribute({ itemType: "userstory", project, name: "Spent Time" })`, then
   `editAttributeValues("userstory", storyId, { [attributeId]: hours })`. Every project gets the default template's
   story statuses (`state.storyStatuses`: `New`, `Ready`, `In progress`, `Ready for test`, `Done` and `Archived`
-  closed), served by `GET /userstory-statuses?project=`; a story PATCH with `status` sets its `status_name`,
+  closed), served by `GET /userstory-statuses?project=` and in the project detail (`us_statuses`, `task_statuses`,
+  with the points scale `state.points` and the roles' `computable`); a story or task POST with `status` sets its
+  `status_name` and `is_closed`, a story POST with `points` its `total_points` (computable roles only); a story PATCH
+  with `status` sets its `status_name`,
   `is_closed` and `finish_date` (set on closing, cleared on reopening), it accepts `due_date`, and a `comment` lands in
   `state.comments` (`{ itemType, item, user, comment }`). `test/notify.test.ts` runs its own Bot API stand-in through
   `TAIGENT_TELEGRAM_API_URL`; the harness drops the developer's `TELEGRAM_*` and `CLAUDE_CONFIG_DIR`.

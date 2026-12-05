@@ -70,6 +70,7 @@ export async function readBacklogRemote(backlog: Backlog, client: TaigaClient, s
     issueValues,
     epicStories,
     customAttributes: project.customAttributes,
+    projectValues: { members: project.members, roles: project.roles, points: project.points, statuses: project.statuses },
     attributeValues,
   };
 }

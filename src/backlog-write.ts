@@ -107,9 +107,9 @@ const KINDS: Record<ItemType, ItemKind> = {
     list: 'stories',
     parent: 'epic',
     child: 'task',
-    order: ['key', 'ref', 'subject', 'use_case', 'scenarios', 'acceptance_criteria', 'description', 'spec', 'tags', 'custom_attributes', 'tasks'],
+    order: ['key', 'ref', 'subject', 'use_case', 'scenarios', 'acceptance_criteria', 'description', 'spec', 'tags', 'custom_attributes', 'on_create', 'tasks'],
   },
-  task: { list: 'tasks', parent: 'story', order: ['key', 'ref', 'subject', 'description', 'tags', 'custom_attributes'] },
+  task: { list: 'tasks', parent: 'story', order: ['key', 'ref', 'subject', 'description', 'tags', 'custom_attributes', 'on_create'] },
   issue: { list: 'issues', order: ['key', 'ref', 'subject', 'description', 'type', 'severity', 'priority', 'tags', 'custom_attributes'] },
 };
 

@@ -42,6 +42,10 @@ _Avoid_: Mirror, cache, export
 The values of a backlog item as Taigent last wrote them to Taiga or took them from it; Taiga and the backlog item are each compared with it to tell who changed what.
 _Avoid_: Cache, last state, snapshot (a snapshot is the whole project as read for planning)
 
+**On-create values**:
+The status, assignees and estimate a new story or task gets when Taigent creates it, asked of the user before apply; written once and never compared afterwards, since from then on they belong to the people doing the work.
+_Avoid_: Initial state, defaults (the project's defaults apply when there are none)
+
 **Remote edit**:
 A change made on Taiga to a backlog item since its baseline, while the backlog item kept its baseline values; Taiga's version wins and the backlog item takes it before anything else is written, unless the user deliberately keeps the backlog item's.
 _Avoid_: Drift, conflict
