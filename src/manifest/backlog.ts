@@ -1,5 +1,6 @@
 // Manifest module: loads and validates `taiga/<slug>/backlog.yaml`. No network I/O.
 
+import { parseDay } from '../days.ts';
 import { isRecord } from '../guards.ts';
 import { ISSUE_VALUE_FIELDS, type IssueValueField } from '../items.ts';
 import { checkKey, checkTag } from './conventions.ts';
@@ -29,6 +30,8 @@ interface ItemSpec {
 export interface OnCreate {
   /** A status name (any case) or slug of the project's user story (task) statuses. */
   status?: string;
+  /** The due date, YYYY-MM-DD. */
+  dueDate?: string;
   /** Usernames of project members, the first one the main assignee; a task has at most one. Empty: unassigned. */
   assignees: string[];
   /** Stories only: role name or slug → points value (one the project defines); empty for a task. */
@@ -107,7 +110,7 @@ const USE_CASE_FIELDS = ['as_a', 'i_want_to', 'so_that'] as const;
 const SCENARIO_FIELDS = ['scenario', 'given', 'when', 'then'] as const;
 /** Stands in for an invalid or missing use case; the issue it comes with keeps the backlog from loading. */
 const NO_USE_CASE: UseCase = { asA: '', iWantTo: '', soThat: '' };
-const ON_CREATE_FIELDS = ['status', 'assignee', 'points', 'custom_attributes'];
+const ON_CREATE_FIELDS = ['status', 'assignee', 'points', 'due_date', 'custom_attributes'];
 
 function isStringList(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((entry) => typeof entry === 'string' && entry !== '');
@@ -309,13 +312,17 @@ export function checkBacklog(doc: unknown, path: string): Backlog {
     const raw = item.raw.on_create;
     if (raw === undefined) return undefined;
     if (!isRecord(raw)) {
-      issue(at, 'type', 'must be a mapping with `status`, `assignee`, `points` and/or `custom_attributes`');
+      issue(at, 'type', 'must be a mapping with `status`, `assignee`, `points`, `due_date` and/or `custom_attributes`');
       return undefined;
     }
     checkKnownFields(raw, at, kind === 'story' ? ON_CREATE_FIELDS : ON_CREATE_FIELDS.filter((field) => field !== 'points'), `${kind} on_create`);
-    const { status, assignee, points = {}, custom_attributes: customAttributes = {} } = raw;
+    const { status, assignee, points = {}, due_date: dueDate, custom_attributes: customAttributes = {} } = raw;
     const onCreate: OnCreate = { assignees: [], points: {}, customAttributes: {} };
     if (status !== undefined) onCreate.status = checkText(status, `${at}.status`);
+    if (dueDate !== undefined) {
+      if (typeof dueDate === 'string' && parseDay(dueDate)) onCreate.dueDate = dueDate;
+      else issue(`${at}.due_date`, 'type', 'must be a calendar day as YYYY-MM-DD');
+    }
     if (typeof assignee === 'string' && assignee.trim() !== '') onCreate.assignees = [assignee];
     else if (kind === 'story' && isStringList(assignee) && assignee.length > 0) {
       onCreate.assignees = assignee;

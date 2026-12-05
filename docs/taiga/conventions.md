@@ -419,12 +419,21 @@ on_create:
   status: Ready                   # tên status (không phân biệt hoa/thường) hoặc slug, của story (task) trong project
   assignee: son.do                # username thành viên project; story nhận cả danh sách, người đầu là người làm chính
   points: { Back: 5, Front: 3 }   # chỉ story: tên role → giá trị points của project (Kanban, hoặc story của Scrum)
+  due_date: 2026-12-08            # hạn, YYYY-MM-DD
   custom_attributes:              # giá trị ghi một lần, ví dụ Estimate (giờ) của task trong project chạy sprint
     Estimate: 6
 ```
 
-- Mọi field đều tuỳ chọn. Trước khi apply, agent **luôn hỏi status** của từng story/task sắp tạo; người làm và
-  estimate thì hỏi, nhưng được để trống: BA định nghĩa việc, dev estimate sau trên Taiga.
+- Mọi field đều tuỳ chọn. Trước khi apply, agent **luôn hỏi status** của từng story/task sắp tạo; người làm, estimate
+  và due date thì hỏi, nhưng được để trống: BA định nghĩa việc, dev estimate và chốt hạn sau trên Taiga.
+- **Due date:** khi item giao cho chính người dùng và đã có estimate, agent gợi ý hạn bằng
+  `taigent tickets --from <thứ Hai> --to <Chủ nhật> --new <KEY>=<giờ> --json`: `suggestedDueDate` là ngày làm việc
+  sớm nhất mà việc mới xong kịp hạn và không đẩy ticket nào đang có của người dùng bị trễ (xếp 8h/ngày theo thứ tự
+  hạn, việc mới đứng trước các ticket cùng hạn). Người dùng chọn hạn khác thì chạy lại với `--new <KEY>=<giờ>@<ngày>`:
+  `sameDueDate` là các ticket trùng hạn, `newWork.replan` là các ticket bị đẩy trễ kèm hạn mới đề xuất. Agent báo các
+  ticket trùng hạn và hỏi có dời các ticket bị đẩy trễ không; chỉ khi người dùng đồng ý, và sau khi `apply` xong, mới
+  ghi từng ticket bằng `taigent due --project <slug> <ref> <proposedDueDate> <comment>`. Item giao cho người khác thì
+  không gợi ý được (CLI chỉ biết ticket của người đang đăng nhập): chỉ hỏi hạn.
 - Estimate theo cách project đang dùng: story points theo role (`points`, chỉ role có points được tính), hoặc
   custom attribute giờ của task (`Estimate`, như SD-AQUA PURE). `taigent projects --project <slug>` liệt kê status,
   thành viên, role có points, thang points và custom attribute của project.
@@ -432,7 +441,7 @@ on_create:
 
 | Rule | Quy tắc |
 |---|---|
-| `known-field` / `required` / `type` | `on_create` chỉ có `status` (chuỗi không rỗng), `assignee` (username; story nhận danh sách không rỗng), `points` (chỉ story: role → số ≥ 0) và `custom_attributes` (kiểm offline). |
+| `known-field` / `required` / `type` | `on_create` chỉ có `status` (chuỗi không rỗng), `assignee` (username; story nhận danh sách không rỗng), `points` (chỉ story: role → số ≥ 0), `due_date` (ngày `YYYY-MM-DD`) và `custom_attributes` (kiểm offline). |
 | `on-create` | Một username lặp lại trong `assignee`, hoặc một attribute khai báo cả trong `custom_attributes` của item lẫn trong `on_create` (kiểm offline). |
 | `on-create-value` | Status, username, role (phải có points được tính), giá trị points và tên attribute của item **sắp tạo** có trên project. Kiểm sau khi đọc Taiga: `plan`/`apply` thoát exit 4 và không ghi gì, lỗi trỏ tới `<item>.on_create.<field>`. |
 

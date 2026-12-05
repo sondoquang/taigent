@@ -43,7 +43,7 @@ The values of a backlog item as Taigent last wrote them to Taiga or took them fr
 _Avoid_: Cache, last state, snapshot (a snapshot is the whole project as read for planning)
 
 **On-create values**:
-The status, assignees and estimate a new story or task gets when Taigent creates it, asked of the user before apply; written once and never compared afterwards, since from then on they belong to the people doing the work.
+The status, assignees, estimate and due date a new story or task gets when Taigent creates it, asked of the user before apply; written once and never compared afterwards, since from then on they belong to the people doing the work.
 _Avoid_: Initial state, defaults (the project's defaults apply when there are none)
 
 **Remote edit**:
@@ -148,6 +148,10 @@ _Avoid_: Overdue (its due date has not passed)
 
 **Re-plan**:
 For each ticket at risk, a proposed new due date, the day the plan finishes it, with a comment naming the tickets that share its days. Nothing is written to Taiga until you approve it.
+
+**New work**:
+A story or task about to be created and assigned to you, planned with your tickets to suggest its due date (the earliest one that pushes none of them late) and to show which tickets a chosen due date would push late.
+_Avoid_: Draft ticket, pending ticket
 
 **Sprint work**:
 In a project run in sprints, what you do in a sprint whose days overlap the reporting period: the stories of the sprint you take part in (assigned to the story or to one of its tasks), each with every task and who does it, and your tasks that belong to no story. A sprint you take no part in is left out.

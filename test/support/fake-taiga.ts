@@ -556,7 +556,7 @@ const USER_STORY_FIELDS: Record<string, true> = {
 const TASK_FIELDS: Record<string, true> = {
   assigned_to: true, blocked_note: true, description: true, is_blocked: true, is_closed: true, milestone: true,
   project: true, user_story: true, status: true, subject: true, tags: true, us_order: true, taskboard_order: true,
-  is_iocaine: true, external_reference: true, watchers: true,
+  is_iocaine: true, external_reference: true, watchers: true, due_date: true,
 };
 
 // Create/edit payload fields documented for issues (docs.taiga.io/api.html §Issues), plus Taiga 6's due date.
@@ -1895,7 +1895,7 @@ export async function startFakeTaiga(): Promise<FakeTaiga> {
           description: (data.description as string | undefined) ?? '',
           tags: tags ?? [],
         });
-        for (const field of ['status', 'assigned_to', 'assigned_users', 'milestone', 'points'] as const) {
+        for (const field of ['status', 'assigned_to', 'assigned_users', 'milestone', 'points', 'due_date'] as const) {
           if (data[field] !== undefined) (story as unknown as Json)[field] = data[field];
         }
         // taiga-back names the status and closes the story by it, and sums the points of the computable roles.
@@ -1931,7 +1931,7 @@ export async function startFakeTaiga(): Promise<FakeTaiga> {
           description: (data.description as string | undefined) ?? '',
           tags: tags ?? [],
         });
-        for (const field of ['status', 'assigned_to', 'milestone'] as const) {
+        for (const field of ['status', 'assigned_to', 'milestone', 'due_date'] as const) {
           if (data[field] !== undefined) (task as unknown as Json)[field] = data[field];
         }
         const status = state.taskStatuses.find((s) => s.id === data.status && s.project === task.project);

@@ -110,13 +110,14 @@ epics:
           status: Ready                              # a status name (any case) or slug of the project
           assignee: [an.nguyen, binh.tran]           # a username, or (stories) a list: the first is the main assignee
           points: { Back: 5, Front: 3 }              # stories only: role name → points value of the project
+          due_date: 2026-12-08                       # YYYY-MM-DD
           custom_attributes: { Spent Time: 2 }       # attribute values written once, never compared
         tasks:                                       # optional; created under this story
           - key: AUTH-LOGIN-API
             subject: Login endpoint
             description: POST /login returns a session.   # optional
             tags: []                                      # optional
-            on_create: { status: In progress, assignee: an.nguyen, custom_attributes: { Estimate: 6 } }
+            on_create: { status: In progress, assignee: an.nguyen, due_date: 2026-12-04, custom_attributes: { Estimate: 6 } }
 issues:                                                   # optional; bugs, questions, enhancements outside the epic tree
   - key: BUG-LONG-PASSWORD
     subject: Login fails with a 100-character password
@@ -134,15 +135,16 @@ issues:                                                   # optional; bugs, ques
 Unknown fields are rejected, also inside `use_case`, inside a scenario and inside `on_create` (there is no managed
 status, assignee, sprint or points field: those belong to the people doing the work, see `on_create` below).
 
-`on_create`, on a story or task ([ADR 0008](adr/0008-on-create-values.md)), holds the status, assignees, estimate and
-attribute values `apply` sends **once**, with the create; every field is optional. After the item exists `on_create`
-is ignored: never compared, never in the baseline or the review digest, never written again, so people change those
-values on Taiga freely. Offline, `validate` checks its shape: `status` a non-empty string (`required`), `assignee` a
-username, or for a story a non-empty list of distinct usernames (a list on a task, or another type: `type`; a name
-listed twice: `on-create`), `points` (stories only, else `known-field`) a mapping of role to a number 0 or more
-(`type`), `custom_attributes` like an item's, without a name the item's own `custom_attributes` also declares
-(`on-create`). `plan` checks the names against the project only for items it creates (see
-[Reconciliation](#reconciliation)). `taigent projects --project <slug>` lists the names it accepts.
+`on_create`, on a story or task ([ADR 0008](adr/0008-on-create-values.md)), holds the status, assignees, estimate, due
+date and attribute values `apply` sends **once**, with the create; every field is optional. After the item exists
+`on_create` is ignored: never compared, never in the baseline or the review digest, never written again, so people
+change those values on Taiga freely. Offline, `validate` checks its shape: `status` a non-empty string (`required`),
+`assignee` a username, or for a story a non-empty list of distinct usernames (a list on a task, or another type:
+`type`; a name listed twice: `on-create`), `points` (stories only, else `known-field`) a mapping of role to a number 0
+or more (`type`), `due_date` a calendar day as `YYYY-MM-DD` (`type`), `custom_attributes` like an item's, without a
+name the item's own `custom_attributes` also declares (`on-create`). `plan` checks the names against the project only
+for items it creates (see [Reconciliation](#reconciliation)). `taigent projects --project <slug>` lists the names it
+accepts, and [`taigent tickets --new`](#new-work) suggests a due date from your planned tickets.
 
 `ref`, on an epic, story, task or issue, is the Taiga ref of the hand-made item the backlog item adopts
 ([Adopt](#adopt) writes it). It is a positive integer (else `type`) and names one backlog item only (rule
@@ -335,12 +337,12 @@ run after upgrading shows items applied earlier that differ from Taiga as `unkno
   (`GET /projects/by_slug`: `us_statuses`/`task_statuses`, `members`, `roles`, `points`, custom attributes): the status
   by name (trimmed, any case) or slug, each assignee by username (any case), each points role by name or slug among
   the roles whose points count (`computable`) and its value to the project's points value equal to it, each attribute
-  by exact name. The create sends `status`, `assigned_to` (the first assignee), for a story `assigned_users` and
-  `points` (role id → points id), and apply writes the attribute values right after, with the item's other declared
+  by exact name. The create sends `status`, `assigned_to` (the first assignee), `due_date`, for a story
+  `assigned_users` and `points` (role id → points id), and apply writes the attribute values right after, with the item's other declared
   ones. A name the project does not define makes `plan` and `apply` exit 4 (kind `validation`) with one issue
   `{file, path: <item>.on_create.<field>, rule: on-create-value}` per name (`points.<role>`,
   `custom_attributes.<name>`; its message lists what exists), and write nothing. The create operation shows the
-  values as Taiga names them in `on_create` (`status`, `assignees`, `points` by role name, `custom_attributes`), its
+  values as Taiga names them in `on_create` (`status`, `assignees`, `points` by role name, `due_date`, `custom_attributes`), its
   ids in `fields`; an item already on Taiga is never checked.
 - **Link**: a story is linked to its epic with `POST /epics/{id}/related_userstories`, after
   `GET /epics/{id}/related_userstories` (read for every epic with a `src:` tag) shows the link is missing. Existing
@@ -461,9 +463,9 @@ command prints the same operations, writes nothing and exits 2 when there are ch
 ```
 
 `create.parent` is the epic key (story) or story key (task); issues have none. A story's or task's `create.fields`
-hold the ids its `on_create` resolved to (`status`, `assigned_to`, `assigned_users`, `points`) and `create.on_create`
-the same values by name (see [Reconciliation](#reconciliation)); the text form appends them as
-`[on create: status Ready; assignee an.nguyen; points Back 5; Estimate: 6]`. An issue's `create.fields` also hold the
+hold the ids its `on_create` resolved to (`status`, `assigned_to`, `assigned_users`, `points`) and its `due_date`, and
+`create.on_create` the same values by name (see [Reconciliation](#reconciliation)); the text form appends them as
+`[on create: status Ready; assignee an.nguyen; points Back 5; due 2026-12-08; Estimate: 6]`. An issue's `create.fields` also hold the
 ids of its `type`, `severity` and `priority`, and its `update.changes` may hold `type`, `severity` and `priority` as
 `{ from: <id> | null, to: <id>, names: { from: "<name>" | null, to: "<name>" } }` (apply sends `to`; the text form
 shows the names, e.g. `type (Question -> Enhancement)`). `update.changes` holds only the fields that differ; a
@@ -1297,7 +1299,7 @@ the user (kind `project`; unlike `report`, which exits 5); exit 4 when `project.
 
 ## Tickets
 
-`taigent tickets --from <YYYY-MM-DD> --to <YYYY-MM-DD> [--project <slug> | --project-name <text>] [--eod] [--json]`
+`taigent tickets --from <YYYY-MM-DD> --to <YYYY-MM-DD> [--project <slug> | --project-name <text>] [--eod] [--new <KEY>=<hours>[@<YYYY-MM-DD>]]... [--json]`
 lists the **Period's tickets** (`GLOSSARY.md`) of the user the CLI logs in as: every **Planned ticket** (a user story
 assigned to them in `Ready`, `In progress` or `Ready for test`, whatever its due date) plus the `Done` stories that
 moved to `Done` or were finished between the two days, each with its progress group, **Finishing day** and **Due
@@ -1394,6 +1396,35 @@ comment in Vietnamese (the team's language: it is written to Taiga and shown in 
 23/11/2026. Trùng ngày với vigo-auth#1, #3.` (an Overdue ticket reads `…: đã quá hạn, còn 4h việc, …`; with no sharing
 ticket, `Không trùng ngày với ticket nào.`). Nothing is written: once the user approves, each entry is written with
 `taigent due --project <project> <ref> <proposedDueDate> <comment>` ([Due](#due)).
+
+### New work
+
+`--new <KEY>=<hours>[@<YYYY-MM-DD>]`, repeatable, plans **new work**: a story or task about to be created (`KEY`, its
+backlog key) and assigned to the user, `hours` its estimate (above 0), and optionally its chosen due date. It is how
+`taiga-apply-backlog` and `taiga-create-user-story` suggest an `on_create.due_date` and find the tickets it would push.
+A malformed value, hours not above 0, a day that is no calendar day, a key given twice, or `--new` on another command
+is a usage error (exit 2) before Taiga is contacted. Only the user's own tickets are known, so it plans work assigned
+to the user. It changes nothing else in the report: `plan`, `warnings` and `replan` stay those of the tickets alone,
+and `newWork` (null without `--new`) holds:
+
+- `items`, in the order given: `key`, `hours`, `dueDate` (the chosen one, or null) and `suggestedDueDate`: the earliest
+  working day from `plan.start` on which, due that day, the work is finished in time without putting at risk a ticket,
+  or earlier new work, that was not At risk without it. New work is planned like a ticket with that remaining work,
+  ahead of the tickets due the same day (in the order given), so due late enough it comes last and the search always
+  ends. New work without a chosen due date then keeps its suggested one for the items after it. Each item also gives,
+  planned with its due date (chosen, else suggested), `plannedFinishDay`, `atRisk`, `sameDueDate` (the tickets not
+  finished due that day, in the order of `tickets`) and `sharingTickets`.
+- `plan`: the plan with the new work at those due dates, shaped like `plan`; an entry of new work holds `key` instead
+  of `ref` and `project`.
+- `replan`: one entry per ticket that this plan puts At risk while it was not, shaped like `replan`: its
+  `proposedDueDate` is its planned finishing day with the new work, and its comment names the new work sharing its days
+  as `<KEY> (sắp tạo)` after the tickets, e.g. `… Trùng ngày với #12, AUTH-LOGIN (sắp tạo).` Once the user approves
+  moving them, each entry is written with `taigent due` like a re-plan entry.
+
+The text form adds `New work, planned before the tickets due the same day:` with one line per item
+(`AUTH-LOGIN 3h: due 2026-11-20 (suggested 2026-11-23), planned finish 2026-11-20, same due date as alpha#12`; without
+a chosen date `due 2026-11-23 (suggested)`; ` (at risk)` after the finishing day when At risk), then
+`Re-plan with the new work, written to Taiga only once approved:` with one line per entry, as the re-plan.
 
 ### Sprint work
 
@@ -1515,6 +1546,7 @@ warnings, `Sprints:` gives one line per sprint (`alpha Sprint 3, 2026-11-09 to 2
       "proposedDueDate": "2026-11-19", "sharingTickets": [{ "ref": 1, "project": "vigo-auth" }],
       "comment": "Dời hạn từ 18/11/2026 sang 19/11/2026: đã quá hạn, còn 4h việc, xếp 8h mỗi ngày làm việc theo thứ tự hạn thì xong ngày 19/11/2026. Trùng ngày với vigo-auth#1." }
   ],
+  "newWork": null,
   "notes": {
     "bulkCloses": [{ "count": 3, "first": "2026-11-18T04:26:30.101Z", "last": "2026-11-18T04:27:41.880Z",
       "tickets": [{ "ref": 84, "project": "vigo-medical-hub" }, { "ref": 31, "project": "vigo-auth" }] }],
@@ -1980,7 +2012,7 @@ skill checks all of it and names each fix.
 | Upload | `src/upload.ts` | `readUploadRemote(docs, backlog, client, slug)` (reads Taiga, hashes files), pure `planUpload(docs, remote, cwd)`, `executeUpload(plan, client, cwd)`, `UploadTooLargeError` (carries `file`) |
 | Skills | `src/skills.ts` | `compareSkills(root)`, `syncSkills(root)`: the Taigent skills (`taiga-*`, `prd-to-taiga`, `ask-taigent`), `.agents/skills/` → `.claude/skills/`; `compareSkillDirs(source, target, content?)` (file by file, `same` included) and `copySkills(source, target, comparison, content?)` for any two directories, a copy holding what `content` makes of each source file (setup: `stampSkillVersion`; `skillVersion` reads it back) |
 | Setup | `src/setup.ts` | `setupUser(home, { dryRun })` and `setupProject(root, { dryRun })` → `SetupReport` (`files: [{ path, status }]`, `clients` for `setupUser`), `SetupError` (exit 2): the offline file part of `setup` and `setup --project` (`FilePlan` plans every file before the first write and writes each with `writeAtomic`, each skill stamped with the running version; `USER_CLIENTS` lists each client's label, marker, skills directory and MCP config, and how it ranks a project copy against them; `mcpServer` builds each scope's `taiga` entry, JSON and Codex table, from one command line), copying from the running package (`src/`'s parent: the repository, or `node_modules/taigent` when installed); `mcpCheckTarget(scope, root)` → the command line setup wrote and the fix when it cannot start, or why there is nothing to start yet; `checkInstall(home, cwd)` → `InstallCheck` (`taigentVersion`, `outdatedSkills`, `duplicates`). `runSetup` in `src/cli.ts` runs the files, `setupLogin` (`interactiveLogin`, as `taigent login`, then `whoami`), `setupMcpCheck` (`checkMcp`) and `checkInstall`, then prints the report |
-| Tickets | `src/tickets.ts` | `dayRange(from, to)`, `readTickets(client, range, now, project?)` → `TicketsReport` (finishing days from each finished ticket's history through `metrics/history.ts` and `historyStatusName`), `formatTicketsText`: the read-only `tickets` command |
+| Tickets | `src/tickets.ts` | `dayRange(from, to)`, `parseNewWork(value)`, `readTickets(client, range, now, scope?, { endOfDay, sprints, newWork })` → `TicketsReport` (finishing days from each finished ticket's history through `metrics/history.ts` and `historyStatusName`; `newWork`: the plan with new work, its suggested due dates and re-plan), `formatTicketsText`: the read-only `tickets` command |
 | Projects | `src/projects.ts` | `readProjects(client, manifestsRoot)` → `ProjectsReport`, `readProjectDetail(client, slug, manifestsRoot)` → `ProjectDetailReport` (issue values, story and task statuses, members, points roles and scale, custom attribute names), `formatProjectsText`, `formatProjectDetailText`: the read-only `projects` command |
 | Report | `src/report.ts` | `readProjectReport(client, slug)` → `ProjectReport` (sprints, epics, `noEpic`, `outsideSprints`), `formatProjectReportText`: the read-only `report` command; the tables come from `readReportExtras` (sprint stats, epics and their stories, `TAIGA_CONCURRENCY` requests at a time) and the pure `reportTables(source)` → `ReportTables` / `formatReportTablesText`, which `metrics` reuses for `productOwner.report` |
 | Snapshot | `src/snapshot.ts` | `readSnapshot(client, slug)` → `Snapshot` (GET only), `writeSnapshot(path, snapshot)`, `readSnapshotFile(path)` (undefined without one; `preview` reads it), `summarizeSnapshot`, `formatSnapshotText`: the read-only `snapshot` command; the file is `projectLayout(...).snapshot` (`SNAPSHOT_FILE` in `src/manifest/layout.ts`) |

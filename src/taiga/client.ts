@@ -157,6 +157,8 @@ export interface NewItem {
   assigned_users?: number[];
   /** Stories only: role id → points id (Taiga's "dictionary of points"). */
   points?: Record<string, number>;
+  /** Stories and tasks (`on_create`): the due date, YYYY-MM-DD. */
+  due_date?: string;
 }
 
 /**
