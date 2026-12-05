@@ -1,12 +1,14 @@
 // `taigent tickets`: the Period's tickets of the authenticated user (see GLOSSARY.md, "Reporting on your work"): the
-// planned tickets plus those moved to Done in the period, each with its progress group, Finishing day, Due status and
-// Effort; and the Plan of their Remaining work on working days, with its warnings and Re-plan. Read-only. Days are
-// calendar days in the local time zone (TZ); the client knows Taiga's field names.
+// planned tickets plus those moved to Done or finished in the period, each with its progress group, Finishing day, Due
+// status and Effort; the Plan of their Remaining work on working days, with its warnings and Re-plan; and the Sprint
+// work of the sprints in the period. Read-only. Days are calendar days in the local time zone (TZ); the client knows
+// Taiga's field names.
 
 import { addDays, localDay, localMinute, longDay, parseDay, weekdayName, weekdayOf } from './days.ts';
 import { readHistories } from './metrics/history.ts';
+import { ProjectNotFoundError } from './metrics/snapshot.ts';
 import { historyStatusName } from './metrics/work.ts';
-import type { TaigaAssignedStory, TaigaClient, TaigaHistoryEntry, TaigaStatus } from './taiga/client.ts';
+import type { TaigaAssignedStory, TaigaClient, TaigaHistoryEntry, TaigaProjectDetail, TaigaProjectTask, TaigaStatus } from './taiga/client.ts';
 
 /** An inclusive range of days: `from` and `to` as written (YYYY-MM-DD), `start`/`end` the instants bounding it. */
 export interface DayRange {
@@ -43,11 +45,16 @@ export interface Ticket {
   /** In Ready for test or Done. */
   isFinished: boolean;
   project: { id: number; slug: string; name: string };
+  /** The id of its sprint (milestone), null in no sprint: in `sprints` when it is a sprint of the period. */
+  sprint: number | null;
   /** Username of every assignee; the user id when it matches no project member. */
   assignees: (string | number)[];
   /** YYYY-MM-DD, or null. */
   dueDate: string | null;
-  /** When Taiga closed it (ISO 8601): a Done ticket's closing instant, null when Taiga recorded none or it is not Done. */
+  /**
+   * When a Done ticket moved to Done (ISO 8601): its last status change into Done in its history, else Taiga's closing
+   * instant (`finish_date`); null when it is not Done or neither tells it.
+   */
   closedAt: string | null;
   /** The instant of its Finishing day (ISO 8601); null when not finished, or when neither history nor closing tells it. */
   finishedAt: string | null;
@@ -78,8 +85,10 @@ export type EffortSource = 'spent' | 'points';
 /** The `--json` output of `taigent tickets`. */
 export interface TicketsReport {
   user: { id: number; username: string };
-  /** The `--project` slug, or null for every project the user sees. */
+  /** The `--project` slug, or null for every project the user sees (or those `projectName` keeps). */
   project: string | null;
+  /** The `--project-name` text: only projects whose name contains it (any case) count; null without it. */
+  projectName: string | null;
   range: { from: string; to: string; start: string; end: string };
   /** The local day of "now" that due dates are compared with (YYYY-MM-DD). */
   today: string;
@@ -91,6 +100,8 @@ export interface TicketsReport {
   days: { date: string; finished: number; effort: number }[];
   summary: TicketsSummary;
   plan: Plan;
+  /** The sprints of the period you take part in, by project slug then first day. */
+  sprints: SprintWork[];
   /** Each list in the order of `tickets`. */
   warnings: {
     /** Not finished, due date passed. */
@@ -119,6 +130,66 @@ export interface Plan {
   start: string;
   /** Every working day from `start` until all remaining work is placed; `hours` is the day's total, never above 8. */
   days: { date: string; hours: number; entries: (TicketId & { hours: number })[] }[];
+}
+
+/**
+ * A sprint of the period (one whose days overlap the range) in a project in scope, with the stories you take part in:
+ * assigned to the story or to one of its tasks.
+ */
+export interface SprintWork {
+  project: { id: number; slug: string; name: string };
+  id: number;
+  name: string;
+  /** First and last day, YYYY-MM-DD. */
+  start: string;
+  finish: string;
+  closed: boolean;
+  /** The whole sprint: its stories and tasks (those of its stories and those without a story), and how many are closed. */
+  totals: { stories: number; storiesClosed: number; tasks: number; tasksClosed: number };
+  /** Your tasks in the sprint, how many are closed, and how many Taiga closed in the period. */
+  yourTasks: { total: number; closed: number; closedInPeriod: number };
+  /** The sprint's stories you take part in, by ref, each with every one of its tasks. */
+  stories: SprintStory[];
+  /** Your tasks in the sprint that belong to no story, by ref. */
+  tasksWithoutStory: SprintTask[];
+}
+
+/** A story of a sprint you take part in. */
+export interface SprintStory {
+  id: number;
+  ref: number;
+  subject: string;
+  status: string;
+  isClosed: boolean;
+  /** Username of every assignee; the user id when it matches no project member. */
+  assignees: (string | number)[];
+  /** Assigned to you: then it is one of `tickets` too when planned, or moved to Done or finished in the period. */
+  yours: boolean;
+  /** Everyone working on it, each once: its assignees, then the assignees of its tasks. */
+  people: (string | number)[];
+  /** Every task of the story, yours and other people's, by ref. */
+  tasks: SprintTask[];
+}
+
+/** A task of a sprint. */
+export interface SprintTask {
+  id: number;
+  ref: number;
+  subject: string;
+  status: string;
+  isClosed: boolean;
+  /** Username of its assignee; the user id when it matches no project member; null when unassigned. */
+  assignee: string | number | null;
+  yours: boolean;
+  /** When Taiga closed it (`finished_date`, ISO 8601), null while open. */
+  closedAt: string | null;
+  closedInPeriod: boolean;
+}
+
+/** Which projects count: one (`--project`), those whose name contains a text (`--project-name`), else every one. */
+export interface TicketsScope {
+  project?: { id: number; slug: string; name: string };
+  projectName?: string;
 }
 
 /** A proposed new due date for an At risk ticket, for `taigent due --project <project> <ref> <proposedDueDate> <comment>`. */
@@ -167,26 +238,41 @@ export function dayRange(from: string, to: string): DayRange {
   return { from, to, start, end: new Date(last.getFullYear(), last.getMonth(), last.getDate() + 1) };
 }
 
-/** The progress group of a Period's ticket: a planned ticket, or one moved to Done in the range; undefined for any other story. */
-function progressOf(story: TaigaAssignedStory, range: DayRange): ProgressGroup | undefined {
+/** Whether the instant falls in the range. */
+const inRange = (instant: string | null, range: DayRange): boolean => instant !== null && new Date(instant) >= range.start && new Date(instant) < range.end;
+
+/**
+ * The progress group of a story that may be a Period's ticket, undefined for any other story: a planned ticket, or a
+ * Done story that may have moved to Done or finished in the range, which its history decides: Taiga closed it on or
+ * after the range's start, or saved it since (its closing instant may be older than its last move to Done,
+ * TaigaAssignedStory.closedAt).
+ */
+function candidateProgress(story: TaigaAssignedStory, range: DayRange): ProgressGroup | undefined {
   if (story.status === 'Done') {
-    if (story.closedAt === null) return undefined;
-    const closedAt = new Date(story.closedAt);
-    return closedAt >= range.start && closedAt < range.end ? 'Done' : undefined;
+    const since = (instant: string | null) => instant !== null && new Date(instant) >= range.start;
+    return since(story.closedAt) || since(story.modifiedAt) ? 'Done' : undefined;
   }
   return PROGRESS_GROUPS.find((group) => group === story.status);
 }
 
+/** When a Done story moved to Done: its last status change into Done from another status, else Taiga's closing instant. */
+function movedToDoneAt(closedAt: string | null, history: TaigaHistoryEntry[], statuses: Map<number, TaigaStatus>): string | null {
+  const moved = history.findLast(
+    ({ status }) => status !== null && historyStatusName(status.to, statuses) === 'Done' && historyStatusName(status.from, statuses) !== 'Done',
+  );
+  return moved?.at ?? closedAt;
+}
+
 /**
  * The Finishing day instant of a finished ticket: its last status change into a finished status from one that is not
- * (none counts as not finished); without one, Taiga's closing instant of a Done ticket, else null.
+ * (none counts as not finished); without one, `doneAt` (when a Done ticket moved to Done; null for Ready for test).
  */
-function finishedAtOf(progress: ProgressGroup, closedAt: string | null, history: TaigaHistoryEntry[], statuses: Map<number, TaigaStatus>): string | null {
+function finishedAtOf(doneAt: string | null, history: TaigaHistoryEntry[], statuses: Map<number, TaigaStatus>): string | null {
   const finishing = history.findLast(
     ({ status }) =>
       status !== null && FINISHED[historyStatusName(status.to, statuses) ?? ''] === true && FINISHED[historyStatusName(status.from, statuses) ?? ''] !== true,
   );
-  return finishing?.at ?? (progress === 'Done' ? closedAt : null);
+  return finishing?.at ?? doneAt;
 }
 
 /** Due status by calendar day: a finished ticket's finishing day, or a ticket not finished `today`, against its due date. */
@@ -400,44 +486,138 @@ function replanOf(ticket: Ticket, today: string): ReplanEntry {
 }
 
 /**
- * Reads every story assigned to the user and keeps the Period's tickets, with assignee usernames, finishing day, due
- * status and effort. Only finished tickets have their history read (one request each), with their project's statuses.
- * With `endOfDay`, the plan starts on the next working day, as after 17:00 (`planStart`).
+ * The sprints of `projects` whose days overlap the range, with the stories you take part in and every task of them,
+ * and your tasks without a story; a sprint you take no part in is left out. Reads each project's sprints, and, for a
+ * project with a sprint in the period, its stories and tasks.
+ */
+async function readSprintWork(
+  client: TaigaClient,
+  me: number,
+  projects: { id: number; slug: string; name: string }[],
+  range: DayRange,
+  usernamesOf: (projectId: number) => Promise<Map<number, string>>,
+): Promise<SprintWork[]> {
+  const work: SprintWork[] = [];
+  for (const project of projects) {
+    const sprints = (await client.listMilestones(project.id)).filter((sprint) => sprint.start <= range.to && sprint.finish >= range.from);
+    if (sprints.length === 0) continue;
+    const [stories, tasks, usernames] = await Promise.all([client.listStories(project.id), client.listProjectTasks(project.id), usernamesOf(project.id)]);
+    const nameOf = (id: number) => usernames.get(id) ?? id;
+    const taskOf = (task: TaigaProjectTask): SprintTask => ({
+      id: task.id,
+      ref: task.ref,
+      subject: task.subject,
+      status: task.status,
+      isClosed: task.isClosed,
+      assignee: task.assignedTo === null ? null : nameOf(task.assignedTo),
+      yours: task.assignedTo === me,
+      closedAt: task.closedAt,
+      closedInPeriod: inRange(task.closedAt, range),
+    });
+    for (const sprint of sprints) {
+      const sprintStories = stories.filter((story) => story.milestone === sprint.id).sort((a, b) => a.ref - b.ref);
+      const storyIds = new Set(sprintStories.map((story) => story.id));
+      // A story's tasks follow it into the sprint; a task without a story is in the sprint by its own milestone.
+      const sprintTasks = tasks.filter((task) => (task.userStory === null ? task.milestone === sprint.id : storyIds.has(task.userStory))).sort((a, b) => a.ref - b.ref);
+      const tasksByStory = Map.groupBy(sprintTasks, (task) => task.userStory);
+      const entries = sprintStories.flatMap((story): SprintStory[] => {
+        const storyTasks = tasksByStory.get(story.id) ?? [];
+        const yours = story.assignedUsers.includes(me);
+        if (!yours && !storyTasks.some((task) => task.assignedTo === me)) return [];
+        const assignees = story.assignedUsers.map(nameOf);
+        const taskPeople = storyTasks.flatMap((task) => (task.assignedTo === null ? [] : [nameOf(task.assignedTo)]));
+        const people = [...new Set([...assignees, ...taskPeople])];
+        return [{ id: story.id, ref: story.ref, subject: story.subject, status: story.status, isClosed: story.isClosed, assignees, yours, people, tasks: storyTasks.map(taskOf) }];
+      });
+      const yourTasks = sprintTasks.filter((task) => task.assignedTo === me);
+      const withoutStory = yourTasks.filter((task) => task.userStory === null).map(taskOf);
+      if (entries.length === 0 && withoutStory.length === 0) continue;
+      work.push({
+        project: { id: project.id, slug: project.slug, name: project.name },
+        id: sprint.id,
+        name: sprint.name,
+        start: sprint.start,
+        finish: sprint.finish,
+        closed: sprint.closed,
+        totals: {
+          stories: sprintStories.length,
+          storiesClosed: sprintStories.filter((story) => story.isClosed).length,
+          tasks: sprintTasks.length,
+          tasksClosed: sprintTasks.filter((task) => task.isClosed).length,
+        },
+        yourTasks: {
+          total: yourTasks.length,
+          closed: yourTasks.filter((task) => task.isClosed).length,
+          closedInPeriod: yourTasks.filter((task) => inRange(task.closedAt, range)).length,
+        },
+        stories: entries,
+        tasksWithoutStory: withoutStory,
+      });
+    }
+  }
+  return work.sort((a, b) => a.project.slug.localeCompare(b.project.slug) || a.start.localeCompare(b.start) || a.id - b.id);
+}
+
+/**
+ * Reads every story assigned to the user in the scope and keeps the Period's tickets, with assignee usernames,
+ * finishing day, due status and effort. Only finished tickets and Done stories that may have moved to Done or finished
+ * in the range have their history read (one request each), with their project's statuses. With `sprints` (the
+ * default), also the Sprint work of the projects in scope (`readSprintWork`). With `endOfDay`, the plan starts on the
+ * next working day, as after 17:00 (`planStart`). A `projectName` no project of the user's matches is a
+ * ProjectNotFoundError.
  */
 export async function readTickets(
   client: TaigaClient,
   range: DayRange,
   now: Date,
-  project?: { id: number; slug: string },
-  { endOfDay = false }: { endOfDay?: boolean } = {},
+  scope: TicketsScope = {},
+  { endOfDay = false, sprints = true }: { endOfDay?: boolean; sprints?: boolean } = {},
 ): Promise<TicketsReport> {
   const today = localDay(now);
   const me = await client.getMe();
-  const stories = (await client.listAssignedStories(me.id, project?.id)).flatMap((story) => {
-    const progress = progressOf(story, range);
+  const named = scope.projectName?.toLowerCase();
+  const inScope = (project: { name: string }) => named === undefined || project.name.toLowerCase().includes(named);
+  const projects = scope.project ? [scope.project] : sprints || named !== undefined ? (await client.listMemberProjects(me.id)).filter(inScope) : [];
+  if (named !== undefined && projects.length === 0) throw new ProjectNotFoundError(`no project of yours on ${client.apiUrl} has a name containing "${scope.projectName}"`);
+  const candidates = (await client.listAssignedStories(me.id, scope.project?.id)).flatMap((story) => {
+    const progress = inScope(story.project) ? candidateProgress(story, range) : undefined;
     return progress === undefined ? [] : [{ story, progress, isFinished: FINISHED[progress] === true }];
   });
-  const usernames = new Map<number, Map<number, string>>();
-  const spentTimeIds = new Map<number, number | undefined>();
   const statuses = new Map<number, Map<number, TaigaStatus>>();
   const histories = new Map<number, TaigaHistoryEntry[]>();
-  for (const [projectId, group] of Map.groupBy(stories, ({ story }) => story.project.id)) {
-    const detail = await client.findProject(projectId);
-    usernames.set(projectId, new Map(detail?.members.map((member) => [member.id, member.username])));
-    // The user story attribute "Spent Time" (trimmed, any case): its id differs from project to project.
-    spentTimeIds.set(projectId, detail?.customAttributes.story.find((attribute) => attribute.name.trim().toLowerCase() === 'spent time')?.id);
+  for (const [projectId, group] of Map.groupBy(candidates, ({ story }) => story.project.id)) {
     const finished = group.filter(({ isFinished }) => isFinished);
     if (finished.length === 0) continue;
     statuses.set(projectId, new Map((await client.listStatuses('story', projectId)).map((status) => [status.id, status])));
     const read = await readHistories(client, group[0]!.story.project, finished.map(({ story }) => ({ type: 'story', id: story.id, fingerprint: null })));
     for (const [id, entries] of read.story) histories.set(id, entries);
   }
+  // A Done story is a ticket when it moved to Done or finished in the range.
+  const stories = candidates.flatMap((candidate) => {
+    const { story, progress, isFinished } = candidate;
+    if (!isFinished) return [{ ...candidate, doneAt: null, finishedAt: null }];
+    const history = histories.get(story.id) ?? [];
+    const projectStatuses = statuses.get(story.project.id)!;
+    const doneAt = progress === 'Done' ? movedToDoneAt(story.closedAt, history, projectStatuses) : null;
+    const finishedAt = finishedAtOf(doneAt, history, projectStatuses);
+    return progress === 'Done' && !inRange(doneAt, range) && !inRange(finishedAt, range) ? [] : [{ ...candidate, doneAt, finishedAt }];
+  });
+  const details = new Map<number, Promise<TaigaProjectDetail | undefined>>();
+  const detailOf = (projectId: number) => details.get(projectId) ?? details.set(projectId, client.findProject(projectId)).get(projectId)!;
+  const usernamesOf = async (projectId: number) => new Map((await detailOf(projectId))?.members.map((member) => [member.id, member.username]));
+  const usernames = new Map<number, Map<number, string>>();
+  const spentTimeIds = new Map<number, number | undefined>();
+  for (const projectId of new Set(stories.map(({ story }) => story.project.id))) {
+    const detail = await detailOf(projectId);
+    usernames.set(projectId, await usernamesOf(projectId));
+    // The user story attribute "Spent Time" (trimmed, any case): its id differs from project to project.
+    spentTimeIds.set(projectId, detail?.customAttributes.story.find((attribute) => attribute.name.trim().toLowerCase() === 'spent time')?.id);
+  }
   const tickets: Ticket[] = [];
-  for (const { story, progress, isFinished } of stories) {
+  for (const { story, progress, isFinished, doneAt, finishedAt } of stories) {
     const attributeId = spentTimeIds.get(story.project.id);
     const spent = attributeId === undefined ? undefined : (await client.getAttributeValues('story', story.id)).values[String(attributeId)];
     const spentTime = typeof spent === 'number' && Number.isFinite(spent) ? spent : null;
-    const finishedAt = isFinished ? finishedAtOf(progress, story.closedAt, histories.get(story.id) ?? [], statuses.get(story.project.id)!) : null;
     const remainingWork = isFinished || story.totalPoints === null ? null : Math.max(0, toHundredths(story.totalPoints - (spentTime ?? 0))) / 100;
     tickets.push({
       id: story.id,
@@ -447,9 +627,10 @@ export async function readTickets(
       progress,
       isFinished,
       project: story.project,
+      sprint: story.milestone,
       assignees: story.assignedUsers.map((id) => usernames.get(story.project.id)?.get(id) ?? id),
       dueDate: story.dueDate,
-      closedAt: progress === 'Done' ? story.closedAt : null,
+      closedAt: doneAt,
       finishedAt,
       dueStatus: dueStatusOf(story.dueDate, isFinished, finishedAt, today),
       ...effortOf(spentTime, story.totalPoints),
@@ -468,7 +649,8 @@ export async function readTickets(
   const atRisk = tickets.filter((ticket) => ticket.atRisk);
   return {
     user: { id: me.id, username: me.username },
-    project: project?.slug ?? null,
+    project: scope.project?.slug ?? null,
+    projectName: scope.projectName ?? null,
     range: { from: range.from, to: range.to, start: range.start.toISOString(), end: range.end.toISOString() },
     today,
     generatedAt: now.toISOString(),
@@ -476,6 +658,7 @@ export async function readTickets(
     days: daysOf(tickets, range),
     summary: summarize(tickets),
     plan,
+    sprints: sprints ? await readSprintWork(client, me.id, projects, range, usernamesOf) : [],
     warnings: {
       overdue: notFinished.filter((ticket) => ticket.dueStatus === 'Overdue').map(ticketId),
       noDueDate: notFinished.filter((ticket) => ticket.dueDate === null).map(ticketId),
@@ -512,14 +695,21 @@ function formatPlanned(ticket: Ticket): string {
   return `${parts.join(', ')}  `;
 }
 
+/** `Closed  son.do (you)  closed 2026-11-18 10:00  Form`: one task of a sprint. */
+function formatSprintTask(task: SprintTask): string {
+  const assignee = task.assignee === null ? 'unassigned' : `${task.assignee}${task.yours ? ' (you)' : ''}`;
+  const closed = task.closedAt === null ? '' : `closed ${localMinute(task.closedAt)}  `;
+  return `#${task.ref}  ${task.status}  ${assignee}  ${closed}${task.subject}`;
+}
+
 /**
  * Text form: the totals (tickets and effort; by progress group; finished and not finished tickets by due status), the
- * plan by working day, one block per project (most tickets first) with one line per ticket, then the warnings that
- * have tickets and the re-plan.
+ * plan by working day, one block per project (most tickets first) with one line per ticket, the sprints of the period
+ * with your stories and their tasks, then the warnings that have tickets and the re-plan.
  */
 export function formatTicketsText(report: TicketsReport): string {
   const { tickets, summary, plan, warnings, replan } = report;
-  const scope = report.project === null ? '' : ` in ${report.project}`;
+  const scope = report.project !== null ? ` in ${report.project}` : report.projectName !== null ? ` in projects named *${report.projectName}*` : '';
   const { effort, finished, notFinished } = summary;
   const finishedCounts = formatCounts(finished.byDueStatus) + (finished.withoutFinishingDay > 0 ? `, without a finishing day ${finished.withoutFinishingDay}` : '');
   const lines = [
@@ -544,6 +734,18 @@ export function formatTicketsText(report: TicketsReport): string {
         `  #${ticket.ref}  ${ticket.progress}  ${ticket.dueStatus ?? 'unknown'}  due ${ticket.dueDate ?? '-'}  ${state}  ${formatEffort(ticket)}  ${formatPlanned(ticket)}${ticket.subject}`,
       );
     }
+  }
+  if (report.sprints.length > 0) lines.push('', 'Sprints:');
+  for (const sprint of report.sprints) {
+    const { totals, yourTasks } = sprint;
+    lines.push(
+      `  ${sprint.project.slug} ${sprint.name}, ${sprint.start} to ${sprint.finish}${sprint.closed ? ' (closed)' : ''}: stories ${totals.storiesClosed}/${totals.stories} closed,` +
+        ` tasks ${totals.tasksClosed}/${totals.tasks} closed; your tasks ${yourTasks.closed}/${yourTasks.total} closed, ${yourTasks.closedInPeriod} in the period`,
+    );
+    for (const story of sprint.stories) {
+      lines.push(`    #${story.ref}  ${story.status}  ${story.people.join(', ') || 'nobody'}  ${story.subject}`, ...story.tasks.map((task) => `      ${formatSprintTask(task)}`));
+    }
+    if (sprint.tasksWithoutStory.length > 0) lines.push('    No story:', ...sprint.tasksWithoutStory.map((task) => `      ${formatSprintTask(task)}`));
   }
   // Each At risk ticket has its re-plan entry, in the same order, with the tickets sharing its days.
   const atRisk = replan.map(({ sharingTickets, ...id }) =>

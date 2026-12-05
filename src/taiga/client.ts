@@ -371,8 +371,16 @@ export interface TaigaAssignedStory {
   assignedUsers: number[];
   /** Due day (YYYY-MM-DD, a plain date without time), or null. */
   dueDate: string | null;
-  /** When Taiga closed it (`finish_date`, ISO 8601), or null: open, or closed without a recorded date. */
+  /**
+   * When Taiga closed it (`finish_date`, ISO 8601), or null: open, or closed without a recorded date. Taiga keeps it
+   * while it counts the story closed, which it also does when every task of the story is closed whatever the story's
+   * status, so a story moved out of Done and back keeps its first closing instant.
+   */
   closedAt: string | null;
+  /** When it was last saved (`modified_date`, ISO 8601), or null. A drag on the board does not move it. */
+  modifiedAt: string | null;
+  /** The sprint (milestone) id, null for a story in no sprint. */
+  milestone: number | null;
   /** Sum of the points of every role (`total_points`), or null when none is estimated. */
   totalPoints: number | null;
 }
@@ -538,6 +546,8 @@ function parseAssignedStory(raw: unknown): TaigaAssignedStory {
     assignedUsers: list(r.assigned_users ?? [], `${what}.assigned_users`).filter((id): id is number => typeof id === 'number'),
     dueDate: typeof r.due_date === 'string' ? r.due_date : null,
     closedAt: typeof r.finish_date === 'string' ? r.finish_date : null,
+    modifiedAt: typeof r.modified_date === 'string' ? r.modified_date : null,
+    milestone: typeof r.milestone === 'number' ? r.milestone : null,
     totalPoints: typeof r.total_points === 'number' ? r.total_points : null,
   };
 }

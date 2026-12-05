@@ -93,9 +93,11 @@ Commands:
             them its baseline in state.json (--keep-manifest: the baseline only, so apply writes the manifest's
             values); reads Taiga, writes local files only
   upload    Upsert the wiki pages and attachments declared in docs.yaml (requires --yes)
-  tickets   List your planned tickets (Ready, In progress, Ready for test) and those moved to Done from --from to --to,
-            by progress group, with finishing day and due status, the plan of their remaining work by working day,
-            warnings and the re-plan of tickets at risk; --eod plans from the next working day (read-only)
+  tickets   List your planned tickets (Ready, In progress, Ready for test) and those moved to Done or finished from
+            --from to --to, by progress group, with finishing day and due status, the plan of their remaining work by
+            working day, warnings and the re-plan of tickets at risk, and the sprints of those days you take part in
+            (your stories and tasks, with every task of those stories and who does it); --eod plans from the next
+            working day (read-only)
   projects  List the Taiga projects you are a member of, with admin rights and whether taiga/<slug>/ exists; with
             --project, that project's issue types, severities and priorities (read-only)
   report    Progress of --project by sprint (stories, tasks and points done, blocked stories) and by epic, and its
@@ -131,6 +133,7 @@ Commands:
 
 Options:
   --project <slug>  Taiga project slug; manifests are read from <manifests>/<slug>/ (optional for tickets, notify and projects)
+  --project-name <text>  tickets: only the projects whose name contains <text> (any case), e.g. vigo; not with --project
   --from, --to      tickets: first and last day (YYYY-MM-DD, inclusive, local time zone); sprint create: the
                     sprint's first and last day
   --eod             tickets: plan from the next working day, as the end-of-day reminder does
@@ -211,6 +214,8 @@ interface Options {
   command: Command;
   /** Required by every command except those in PROJECTLESS. */
   project?: string;
+  /** `tickets --project-name`: only the projects whose name contains it. */
+  projectName?: string;
   /** Range commands (`tickets`): first and last day, YYYY-MM-DD. */
   from?: string;
   to?: string;
@@ -271,6 +276,7 @@ function printError(secrets: Secrets, text: string): void {
 /** The options of every command, for `parseArgs`. */
 const OPTIONS = {
   project: { type: 'string' },
+  'project-name': { type: 'string' },
   from: { type: 'string' },
   to: { type: 'string' },
   name: { type: 'string' },
@@ -436,6 +442,11 @@ function parseOptions(argv: string[]): Options | 'help' {
   if (values['cache-dir'] !== undefined && command !== 'metrics') throw new UsageError('--cache-dir applies only to metrics');
   if (values['cache-dir'] === '') throw new UsageError('--cache-dir needs a directory');
   if (values.eod && command !== 'tickets') throw new UsageError('--eod applies only to tickets');
+  if (values['project-name'] !== undefined) {
+    if (command !== 'tickets') throw new UsageError('--project-name applies only to tickets');
+    if (values.project !== undefined) throw new UsageError('tickets takes --project or --project-name, not both');
+    if (values['project-name'].trim() === '') throw new UsageError('--project-name needs a text');
+  }
   if (command === 'tickets' || (command === 'sprint' && sprintAction === 'create')) {
     for (const name of ['from', 'to'] as const) {
       const value = values[name];
@@ -449,6 +460,7 @@ function parseOptions(argv: string[]): Options | 'help' {
   return {
     command: command as Command,
     project: values.project,
+    projectName: values['project-name']?.trim(),
     from: values.from,
     to: values.to,
     skillsAction,
@@ -1084,7 +1096,8 @@ async function runTickets(run: Run): Promise<number> {
   const now = clockNow(run.env);
   const client = await connectTaiga(run);
   const project = options.project === undefined ? undefined : await client.getProjectBySlug(options.project);
-  const report = await readTickets(client, dayRange(options.from!, options.to!), now, project, { endOfDay: options.eod });
+  const scope = project !== undefined ? { project } : options.projectName !== undefined ? { projectName: options.projectName } : {};
+  const report = await readTickets(client, dayRange(options.from!, options.to!), now, scope, { endOfDay: options.eod });
   emit(run, report, () => formatTicketsText(report));
   return ExitCode.Ok;
 }
@@ -1219,7 +1232,8 @@ async function runNotify(run: Run): Promise<number> {
   const client = await connectTaiga(run);
   const project = options.project === undefined ? undefined : await client.getProjectBySlug(options.project);
   const range = notifyRange(kind, now);
-  const report = await readTickets(client, dayRange(range.from, range.to), now, project, { endOfDay: kind === 'eod' });
+  // The messages show tickets only: no sprint work is read.
+  const report = await readTickets(client, dayRange(range.from, range.to), now, project === undefined ? {} : { project }, { endOfDay: kind === 'eod', sprints: false });
   const text = notifyMessage(kind, report);
   if (target && text !== null) await sendTelegram(target, text);
   const sent = target !== undefined && text !== null;

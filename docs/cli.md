@@ -1263,36 +1263,49 @@ the user (kind `project`; unlike `report`, which exits 5); exit 4 when `project.
 
 ## Tickets
 
-`taigent tickets --from <YYYY-MM-DD> --to <YYYY-MM-DD> [--project <slug>] [--eod] [--json]` lists the **Period's tickets**
-(`GLOSSARY.md`) of the user the CLI logs in as: every **Planned ticket** (a user story assigned to them in `Ready`,
-`In progress` or `Ready for test`, whatever its due date) plus the stories that Taiga closed in `Done` between the two
-days, each with its progress group, **Finishing day** and **Due status**, plus the **Plan** of their **Remaining work**
-on working days, its warnings and the **Re-plan** of the tickets **At risk**. Stories in `New` (not planned yet) or
-`Archived` are not tickets, nor are tasks and issues. Read-only: it needs no manifest and writes nothing. Days are
-calendar days in the machine's local time zone (`TZ`), both included; `--project` keeps one project, otherwise every
-project the user sees. It answers what the Taiga MCP server (taiga-mcp-server@1.9.20) cannot: no MCP tool shows when
-an item was closed or finished, and `advancedSearch` matches nothing on status, assignee or dates.
+`taigent tickets --from <YYYY-MM-DD> --to <YYYY-MM-DD> [--project <slug> | --project-name <text>] [--eod] [--json]`
+lists the **Period's tickets** (`GLOSSARY.md`) of the user the CLI logs in as: every **Planned ticket** (a user story
+assigned to them in `Ready`, `In progress` or `Ready for test`, whatever its due date) plus the `Done` stories that
+moved to `Done` or were finished between the two days, each with its progress group, **Finishing day** and **Due
+status**, plus the **Plan** of their **Remaining work** on working days, its warnings, the **Re-plan** of the tickets
+**At risk**, and the **Sprint work** of the sprints in those days ([Sprint work](#sprint-work)). Stories in `New` (not
+planned yet) or `Archived` are not tickets, nor are tasks and issues. Read-only: it needs no manifest and writes
+nothing. Days are calendar days in the machine's local time zone (`TZ`), both included. `--project` keeps one project;
+`--project-name <text>` keeps every project the user is a member of whose name contains `<text>`, in any case
+(`--project-name vigo` keeps `Vigo - KMS` and `Vigo-Gateway`, not `SD-AQUA PURE`); with neither, every project the
+user sees. The two together, or an empty text, are a usage error (exit 2) before Taiga is contacted; a text no
+project's name contains is exit 2 (`error.kind` `project`). It answers what the Taiga MCP server
+(taiga-mcp-server@1.9.20) cannot: no MCP tool shows when an item was closed or finished, and `advancedSearch` matches
+nothing on status, assignee or dates.
 
 "Now" is `TAIGENT_NOW` when set (an ISO 8601 instant with a time and an offset, e.g. `2026-11-19T10:00:00+07:00`),
 else the system clock; `today` is its local day. `TAIGENT_NOW` is a seam for reproducible runs and tests (`notify`
 uses the same clock); an invalid value is a usage error (exit 2) before Taiga is contacted.
 
-It reads `GET /users/me`, then every `GET /userstories?assigned_users=<me>` (open and closed, plus `project=<id>` with
-`--project`; pagination disabled, so no page is missed), then `GET /projects/<id>` for each project holding a ticket,
-to turn assignee ids into usernames and find its user story custom attribute "Spent Time". In a project holding a
-**Finished ticket** (`Ready for test` or `Done`) it reads `GET /userstory-statuses?project=<id>` and, for each finished
-ticket only, `GET /history/userstory/<id>`, the reads `metrics` makes, with the same status-name resolution (a status
-the history recorded is named as in the project's status list). Then, in a project that has "Spent Time",
-`GET /userstories/custom-attributes-values/<id>` for each ticket. Status names are matched exactly, as the default
-template names them (`docs/taiga/conventions.md` §7); a `Done` story is a ticket when its `finish_date` falls in the
-range (a `Done` story without one is not).
+It reads `GET /users/me`, `GET /projects?member=<me>` (unless `--project`; for `--project-name` and the sprints), then
+every `GET /userstories?assigned_users=<me>` (open and closed, plus `project=<id>` with `--project`; pagination
+disabled, so no page is missed), then `GET /projects/<id>` for each project holding a ticket, to turn assignee ids into
+usernames and find its user story custom attribute "Spent Time". In a project holding a **Finished ticket**
+(`Ready for test` or `Done`) it reads `GET /userstory-statuses?project=<id>` and, for each finished ticket and each
+`Done` story that may be one, `GET /history/userstory/<id>`, the reads `metrics` makes, with the same status-name
+resolution (a status the history recorded is named as in the project's status list). Then, in a project that has
+"Spent Time", `GET /userstories/custom-attributes-values/<id>` for each ticket. Status names are matched exactly, as the
+default template names them (`docs/taiga/conventions.md` §7).
+
+A `Done` story is a ticket when it moved to `Done` in the range (`closedAt`) or its finishing day is in the range: one
+tested and closed after the period still counts in the period it was finished. Its move to `Done` is the last status
+change in its history into `Done` from another status, else Taiga's `finish_date`. Taiga's `finish_date` alone is not
+trusted: Taiga counts a story closed while every one of its tasks is closed, whatever the story's status, and keeps its
+first `finish_date` then, so a story closed in July, moved back to `Ready` and closed again in the period still holds
+July. Only a `Done` story whose `finish_date` or `modified_date` is on or after the range's first day has its history
+read; a story moved by dragging on the board while Taiga already counted it closed changes neither, and is missed.
 
 The progress group (`progress`) is the ticket's status: `Ready` (planned, not started), `In progress`,
 `Ready for test` (waiting for QA/QC) or `Done`; a ticket in the last two is finished (`isFinished`). Its finishing day
 (`finishedAt`, an instant) is the last status change in its history *into* `Ready for test` or `Done` from a status
 that is neither, so a ticket QA/QC returned to `In progress` and that was finished again finishes on the later move,
-and `Ready for test` → `Done` does not move it. Without such a change, a `Done` ticket finishes at Taiga's closing
-instant (`closedAt`, its `finish_date`) and a `Ready for test` ticket has no finishing day (`null`).
+and `Ready for test` → `Done` does not move it. Without such a change, a `Done` ticket finishes when it moved to `Done`
+(`closedAt`) and a `Ready for test` ticket has no finishing day (`null`).
 
 Due status compares calendar days, the due date being the day the ticket must be finished. A finished ticket's local
 finishing day on or before its due date is `On time`, after it `Late`; with a due date but no finishing day its due
@@ -1348,6 +1361,30 @@ comment in Vietnamese (the team's language: it is written to Taiga and shown in 
 ticket, `Không trùng ngày với ticket nào.`). Nothing is written: once the user approves, each entry is written with
 `taigent due --project <project> <ref> <proposedDueDate> <comment>` ([Due](#due)).
 
+### Sprint work
+
+`sprints` holds the **Sprint work** of the period: for each project in scope (`--project`, the projects `--project-name`
+keeps, or every project the user is a member of) it reads `GET /milestones?project=<id>`, and for a project with a
+sprint whose days overlap the range (closed ones too) its `GET /userstories?project=<id>` and `GET /tasks?project=<id>`.
+The user takes part in a story of the sprint when assigned to it or to one of its tasks; a sprint where they take part
+in nothing (no such story, no task of theirs without a story) is left out. A story's tasks are in its sprint; a task
+without a story is in the sprint its own sprint field names. Entries come by project slug, then first day:
+
+- `project` (`id`, `slug`, `name`), `id`, `name`, `start`, `finish` (YYYY-MM-DD) and `closed`.
+- `totals`: the whole sprint's `stories` and `storiesClosed` (Taiga's `is_closed`), `tasks` and `tasksClosed` (the tasks
+  of its stories and those without a story).
+- `yourTasks`: the user's tasks in the sprint (`total`), `closed`, and `closedInPeriod` (Taiga's `finished_date` in the
+  range).
+- `stories`: the stories the user takes part in, by ref, each with `id`, `ref`, `subject`, `status`, `isClosed`,
+  `assignees` (usernames, or the user id when it matches no project member), `yours` (assigned to the user: then it is
+  also one of `tickets` when planned, moved to Done or finished in the period), `people` (its assignees, then its
+  tasks' assignees, each once) and `tasks`: every task of the story, the user's and other people's, by ref.
+- `tasksWithoutStory`: the user's tasks in the sprint that belong to no story, by ref.
+
+A task gives `id`, `ref`, `subject`, `status`, `isClosed`, `assignee` (username, user id, or null when unassigned),
+`yours`, `closedAt` (its `finished_date`, null while open) and `closedInPeriod`. Each ticket's `sprint` is its sprint's
+id (null in none), so a ticket of a listed sprint can be shown in it. `notify` reads no sprint work.
+
 ### Text and JSON
 
 Missing or invalid days, or `--from` after `--to`, are a usage error (exit 2) before Taiga is contacted. The text form
@@ -1361,25 +1398,31 @@ each project with one line per ticket (ref, progress group, due status, due date
 `5h (estimated from points)`, a missing one `no effort`. Then `Warnings:` with one line per non-empty list
 (`Overdue`, `No due date`, `No points`, `Late start`, `At risk`, the last naming each ticket's sharing tickets as
 `alpha#2 (shares its days with beta#1, alpha#3)`), and `Re-plan, written to Taiga only once approved:` with one line
-per entry (`alpha#2 due 2026-11-20 -> 2026-11-23: <comment>`); each section is left out when empty.
+per entry (`alpha#2 due 2026-11-20 -> 2026-11-23: <comment>`); each section is left out when empty. Before the
+warnings, `Sprints:` gives one line per sprint (`alpha Sprint 3, 2026-11-09 to 2026-11-20: stories 0/3 closed, tasks
+2/5 closed; your tasks 1/2 closed, 1 in the period`, with ` (closed)` after the days of a closed one), then each story
+(`#12  In progress  other, son.do  <subject>`, its people) with one line per task (`#13  Closed  son.do (you)  closed
+2026-11-18 10:00  <subject>`; `unassigned` for none), then `No story:` and the user's tasks without a story. With
+`--project-name`, the totals line reads `in projects named *<text>*`.
 `tickets --json` prints a `TicketsReport`:
 
 ```json
 {
   "user": { "id": 12, "username": "son.do" },
   "project": null,
+  "projectName": "vigo",
   "range": { "from": "2026-11-16", "to": "2026-11-22", "start": "2026-11-15T17:00:00.000Z", "end": "2026-11-22T17:00:00.000Z" },
   "today": "2026-11-19",
   "generatedAt": "2026-11-19T03:00:00.000Z",
   "tickets": [
     { "id": 281, "ref": 84, "subject": "Guideline flow", "status": "Ready for test", "progress": "Ready for test",
-      "isFinished": true, "project": { "id": 11, "slug": "vigo-medical-hub", "name": "Vigo - Medical Hub" },
+      "isFinished": true, "project": { "id": 11, "slug": "vigo-medical-hub", "name": "Vigo - Medical Hub" }, "sprint": null,
       "assignees": ["son.do", "an.tran"], "dueDate": "2026-11-18", "closedAt": null,
       "finishedAt": "2026-11-18T09:12:40.118Z", "dueStatus": "Late", "effort": 8, "effortSource": "spent",
       "points": 5, "spentTime": 8, "remainingWork": null, "latestStartDay": null, "plannedFinishDay": null,
       "atRisk": false, "sharingTickets": [] },
     { "id": 290, "ref": 2, "subject": "Export", "status": "Ready", "progress": "Ready", "isFinished": false,
-      "project": { "id": 11, "slug": "vigo-medical-hub", "name": "Vigo - Medical Hub" }, "assignees": ["son.do"],
+      "project": { "id": 11, "slug": "vigo-medical-hub", "name": "Vigo - Medical Hub" }, "sprint": 21, "assignees": ["son.do"],
       "dueDate": "2026-11-20", "closedAt": null, "finishedAt": null, "dueStatus": "On track", "effort": 5,
       "effortSource": "points", "points": 5, "spentTime": null, "remainingWork": 5, "latestStartDay": "2026-11-20",
       "plannedFinishDay": "2026-11-23", "atRisk": true,
@@ -1405,6 +1448,23 @@ per entry (`alpha#2 due 2026-11-20 -> 2026-11-23: <comment>`); each section is l
       { "date": "2026-11-23", "hours": 5, "entries": [{ "ref": 2, "project": "vigo-medical-hub", "hours": 3 }, { "ref": 3, "project": "vigo-medical-hub", "hours": 2 }] }
     ]
   },
+  "sprints": [
+    { "project": { "id": 11, "slug": "vigo-medical-hub", "name": "Vigo - Medical Hub" }, "id": 21, "name": "Sprint 2",
+      "start": "2026-11-16", "finish": "2026-11-27", "closed": false,
+      "totals": { "stories": 6, "storiesClosed": 1, "tasks": 14, "tasksClosed": 5 },
+      "yourTasks": { "total": 4, "closed": 2, "closedInPeriod": 1 },
+      "stories": [
+        { "id": 290, "ref": 2, "subject": "Export", "status": "Ready", "isClosed": false, "assignees": ["son.do"],
+          "yours": true, "people": ["son.do", "an.tran"],
+          "tasks": [
+            { "id": 301, "ref": 5, "subject": "Export API", "status": "Closed", "isClosed": true, "assignee": "son.do",
+              "yours": true, "closedAt": "2026-11-18T04:00:00.000Z", "closedInPeriod": true },
+            { "id": 302, "ref": 6, "subject": "Export screen", "status": "In progress", "isClosed": false,
+              "assignee": "an.tran", "yours": false, "closedAt": null, "closedInPeriod": false }
+          ] }
+      ],
+      "tasksWithoutStory": [] }
+  ],
   "warnings": {
     "overdue": [{ "ref": 7, "project": "vigo-medical-hub" }],
     "noDueDate": [{ "ref": 12, "project": "internal-taigent" }],
@@ -1430,7 +1490,8 @@ per entry (`alpha#2 due 2026-11-20 -> 2026-11-23: <comment>`); each section is l
 ```
 
 `today` is the local day of now; `generatedAt` is now. `status` is the status name as Taiga gives it, `progress` its
-progress group. `closedAt` is a `Done` ticket's closing instant (null otherwise, or when Taiga recorded none).
+progress group. `closedAt` is when a `Done` ticket moved to `Done` (null otherwise, or when neither its history nor
+Taiga tells it). `projectName` is the `--project-name` text, null without it.
 `assignees` lists every assignee's username, or the user id when it matches no project member. `tickets` come by
 progress group (`Ready`, `In progress`, `Ready for test`, `Done`); tickets not finished by due date, finished ones by
 `finishedAt`, those without one last; then by ref.
@@ -1445,10 +1506,10 @@ and so no due status; ones not finished by due status (`Overdue`, `Due today`, `
 effort in hours, and the hours and number of tickets of each source (`spent`, `points`); and the number of tickets per
 project, most first, then by slug. Hours are rounded to hundredths.
 
-`notes.bulkCloses` lists, by Taiga's closing instant, every run of 3 or more tickets each closed at most 60 seconds
-after the previous one (`count`, the `first` and `last` closing instants, and `tickets` as `ref` and project slug, like
-`missingEffort`): a closing day in such a run may be later than when the work was actually done. A gap over 60 seconds
-starts a new run; a run of 2 is not listed. `notes.missingEffort` lists the tickets with no effort.
+`notes.bulkCloses` lists, by the instant each moved to `Done` (`closedAt`), every run of 3 or more tickets each closed
+at most 60 seconds after the previous one (`count`, the `first` and `last` closing instants, and `tickets` as `ref` and
+project slug, like `missingEffort`): a closing day in such a run may be later than when the work was actually done. A
+gap over 60 seconds starts a new run; a run of 2 is not listed. `notes.missingEffort` lists the tickets with no effort.
 
 ## Status and comment
 

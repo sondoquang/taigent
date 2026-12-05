@@ -89,7 +89,7 @@ _Avoid_: Closed ticket (Ready for test is not closed on Taiga)
 Where a ticket stands in its work, by its status: Ready, In progress, Ready for test or Done.
 
 **Period's tickets**:
-The planned tickets, plus the tickets that moved to Done in the reporting period.
+The planned tickets, plus the tickets that moved to Done or were finished in the reporting period. When a ticket moved to Done comes from its history, not from the closing date Taiga keeps, which can be older.
 
 **Due status**:
 Where a ticket stands against its due date, compared by calendar day in local time: one of On time, Late, Overdue, Due today, On track, No due date. The due date is the day the ticket must be finished.
@@ -144,6 +144,10 @@ _Avoid_: Overdue (its due date has not passed)
 
 **Re-plan**:
 For each ticket at risk, a proposed new due date, the day the plan finishes it, with a comment naming the tickets that share its days. Nothing is written to Taiga until you approve it.
+
+**Sprint work**:
+In a project run in sprints, what you do in a sprint whose days overlap the reporting period: the stories of the sprint you take part in (assigned to the story or to one of its tasks), each with every task and who does it, and your tasks that belong to no story. A sprint you take no part in is left out.
+_Avoid_: Sprint tickets (a task is not a ticket)
 
 **Bulk close**:
 Three or more tickets closed one after another, each within 60 seconds of the previous one.
