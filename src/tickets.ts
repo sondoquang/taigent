@@ -116,6 +116,8 @@ export interface TicketsReport {
   };
   /** One entry per At risk ticket, in the order of `tickets`. */
   replan: ReplanEntry[];
+  /** With `--new`: the new work planned with the tickets, its suggested due dates, and what it would move; else null. */
+  newWork: NewWork | null;
   notes: {
     /** Runs of 3 or more tickets, each closed at most 60 seconds after the previous one, by closing time. */
     bulkCloses: { count: number; first: string; last: string; tickets: TicketId[] }[];
@@ -130,6 +132,51 @@ export interface Plan {
   start: string;
   /** Every working day from `start` until all remaining work is placed; `hours` is the day's total, never above 8. */
   days: { date: string; hours: number; entries: (TicketId & { hours: number })[] }[];
+}
+
+/**
+ * New work to plan with the tickets (`taigent tickets --new KEY=HOURS[@YYYY-MM-DD]`): a story or task about to be
+ * created and assigned to you, its estimate in hours and, when chosen, its due date.
+ */
+export interface NewWorkRequest {
+  key: string;
+  hours: number;
+  dueDate: string | null;
+}
+
+/** One item of new work, planned with the tickets before the tickets due the same day. */
+export interface NewWorkItem {
+  key: string;
+  hours: number;
+  /** The due date given with `--new`, or null. */
+  dueDate: string | null;
+  /** The earliest working day from the plan's start it can be due, finished in time, without putting at risk a ticket (or earlier new work) that was not. */
+  suggestedDueDate: string;
+  /** Planned with its due date (the given one, else the suggested one): the day its last hour lands, and whether that is after the due date. */
+  plannedFinishDay: string;
+  atRisk: boolean;
+  /** Tickets not finished that are due the same day. */
+  sameDueDate: TicketId[];
+  /** Tickets the plan places on any of its days, in plan order. */
+  sharingTickets: TicketId[];
+}
+
+/** The `newWork` of `taigent tickets --new`. */
+export interface NewWork {
+  items: NewWorkItem[];
+  /** The plan with the new work at its due dates: an entry names a ticket (`ref`, `project`) or new work (`key`). */
+  plan: { start: string; days: { date: string; hours: number; entries: ((TicketId | { key: string }) & { hours: number })[] }[] };
+  /** The tickets the new work puts at risk (not At risk without it), with their proposed due date and drafted comment. */
+  replan: ReplanEntry[];
+}
+
+const NEW_WORK = /^([A-Z0-9]+(?:-[A-Z0-9]+)*)=(\d+(?:\.\d+)?)(?:@(\d{4}-\d{2}-\d{2}))?$/;
+
+/** `KEY=HOURS` or `KEY=HOURS@YYYY-MM-DD` as a NewWorkRequest; undefined when malformed, the hours not above 0 or the day no calendar day. */
+export function parseNewWork(value: string): NewWorkRequest | undefined {
+  const match = NEW_WORK.exec(value);
+  if (!match || Number(match[2]) <= 0 || (match[3] !== undefined && !parseDay(match[3]))) return undefined;
+  return { key: match[1]!, hours: Number(match[2]), dueDate: match[3] ?? null };
 }
 
 /**
@@ -420,17 +467,27 @@ function comparePlanned(a: Ticket, b: Ticket): number {
   return byDue || byProgress(a) - byProgress(b) || a.ref - b.ref;
 }
 
+/** What the plan lays out: the remaining work (hundredths) and due date of a ticket or of new work, and its outcome. */
+interface PlanSlot {
+  hundredths: number;
+  dueDate: string;
+  plannedFinishDay: string;
+  atRisk: boolean;
+}
+
+/** The working days a plan fills, each with the slots placed on it and their hundredths of hours, in plan order. */
+type PlanDays<T> = { date: string; entries: { slot: T; hundredths: number }[] }[];
+
 /**
- * Lays the remaining work of the tickets in the plan on working days from `start`, filling each day forward and
- * splitting a ticket across days, and sets each ticket's planned finishing day, At risk flag and sharing tickets.
+ * Lays `slots`, in plan order, on working days from `start`, filling each day forward up to 8 hours and splitting a
+ * slot across days, and sets each slot's planned finishing day and At risk flag.
  */
-function planTickets(tickets: Ticket[], start: string): Plan {
-  const planned = tickets.filter((ticket) => ticket.remainingWork !== null && ticket.dueDate !== null).sort(comparePlanned);
-  const days: { date: string; entries: { ticket: Ticket; hundredths: number }[] }[] = [];
+function layOut<T extends PlanSlot>(slots: T[], start: string): PlanDays<T> {
+  const days: PlanDays<T> = [];
   let free = DAY_CAPACITY;
-  for (const ticket of planned) {
-    let left = toHundredths(ticket.remainingWork!);
-    ticket.plannedFinishDay = start;
+  for (const slot of slots) {
+    let left = slot.hundredths;
+    slot.plannedFinishDay = start;
     while (left > 0) {
       if (days.length === 0 || free === 0) {
         days.push({ date: days.length === 0 ? start : nextWorkingDay(days.at(-1)!.date), entries: [] });
@@ -438,41 +495,137 @@ function planTickets(tickets: Ticket[], start: string): Plan {
       }
       const day = days.at(-1)!;
       const hundredths = Math.min(left, free);
-      day.entries.push({ ticket, hundredths });
+      day.entries.push({ slot, hundredths });
       left -= hundredths;
       free -= hundredths;
-      ticket.plannedFinishDay = day.date;
+      slot.plannedFinishDay = day.date;
     }
-    ticket.atRisk = ticket.plannedFinishDay > ticket.dueDate!;
+    slot.atRisk = slot.plannedFinishDay > slot.dueDate;
   }
-  for (const ticket of planned) {
-    const sharing = new Set<Ticket>();
-    for (const { entries } of days.filter(({ entries }) => entries.some((entry) => entry.ticket === ticket))) {
-      for (const entry of entries) if (entry.ticket !== ticket) sharing.add(entry.ticket);
-    }
-    ticket.sharingTickets = planned.filter((other) => sharing.has(other)).map(ticketId);
+  return days;
+}
+
+/** The other slots placed on any day of `slot`, in the order of `slots`. */
+function sharingOf<T extends PlanSlot>(slot: T, slots: T[], days: PlanDays<T>): T[] {
+  const sharing = new Set<T>();
+  for (const { entries } of days.filter(({ entries }) => entries.some((entry) => entry.slot === slot))) {
+    for (const entry of entries) if (entry.slot !== slot) sharing.add(entry.slot);
+  }
+  return slots.filter((other) => sharing.has(other));
+}
+
+/** A ticket of the plan as a slot. */
+type TicketSlot = PlanSlot & { ticket: Ticket };
+
+const ticketSlots = (tickets: Ticket[], start: string): TicketSlot[] =>
+  tickets
+    .filter((ticket) => ticket.remainingWork !== null && ticket.dueDate !== null)
+    .sort(comparePlanned)
+    .map((ticket) => ({ ticket, hundredths: toHundredths(ticket.remainingWork!), dueDate: ticket.dueDate!, plannedFinishDay: start, atRisk: false }));
+
+/**
+ * Lays the remaining work of the tickets in the plan on working days from `start`, filling each day forward and
+ * splitting a ticket across days, and sets each ticket's planned finishing day, At risk flag and sharing tickets.
+ */
+function planTickets(tickets: Ticket[], start: string): Plan {
+  const slots = ticketSlots(tickets, start);
+  const days = layOut(slots, start);
+  for (const slot of slots) {
+    Object.assign(slot.ticket, { plannedFinishDay: slot.plannedFinishDay, atRisk: slot.atRisk });
+    slot.ticket.sharingTickets = sharingOf(slot, slots, days).map((other) => ticketId(other.ticket));
   }
   return {
     start,
     days: days.map(({ date, entries }) => ({
       date,
       hours: entries.reduce((sum, entry) => sum + entry.hundredths, 0) / 100,
-      entries: entries.map(({ ticket, hundredths }) => ({ ...ticketId(ticket), hours: hundredths / 100 })),
+      entries: entries.map(({ slot, hundredths }) => ({ ...ticketId(slot.ticket), hours: hundredths / 100 })),
     })),
+  };
+}
+
+/** New work as a slot; `order` is its place among the requests. */
+type NewSlot = PlanSlot & { request: NewWorkRequest; order: number };
+
+/** Plan order with new work: due date, new work before the tickets due the same day (in request order), then as `comparePlanned`. */
+function compareSlots(a: TicketSlot | NewSlot, b: TicketSlot | NewSlot): number {
+  const rank = (slot: TicketSlot | NewSlot) => ('request' in slot ? 0 : slot.ticket.progress === 'In progress' ? 1 : 2);
+  const tie = (slot: TicketSlot | NewSlot) => ('request' in slot ? slot.order : slot.ticket.ref);
+  return a.dueDate.localeCompare(b.dueDate) || rank(a) - rank(b) || tie(a) - tie(b);
+}
+
+/**
+ * Plans `requests` with the tickets (already planned by `planTickets`), in request order: new work without a due date
+ * takes its suggested one, the earliest working day from `start` on which it is finished in time without putting at
+ * risk a ticket or earlier new work that was not; new work with a due date keeps it, ahead of the tickets due that day.
+ * The tickets it then puts at risk get a re-plan entry naming it.
+ */
+function planNewWork(tickets: Ticket[], requests: NewWorkRequest[], start: string, today: string): NewWork {
+  const slots: (TicketSlot | NewSlot)[] = ticketSlots(tickets, start);
+  const suggested = new Map<NewSlot, string>();
+  for (const [order, request] of requests.entries()) {
+    const slot: NewSlot = { request, order, hundredths: toHundredths(request.hours), dueDate: start, plannedFinishDay: start, atRisk: false };
+    layOut(slots.sort(compareSlots), start);
+    const atRiskBefore = new Set(slots.filter((other) => other.atRisk));
+    const trial = [...slots, slot];
+    // Due far enough, the new work comes last and moves nothing: the search always ends.
+    for (;;) {
+      layOut(trial.sort(compareSlots), start);
+      if (!slot.atRisk && slots.every((other) => !other.atRisk || atRiskBefore.has(other))) break;
+      slot.dueDate = nextWorkingDay(slot.dueDate);
+    }
+    suggested.set(slot, slot.dueDate);
+    slot.dueDate = request.dueDate ?? slot.dueDate;
+    slots.push(slot);
+  }
+  const days = layOut(slots.sort(compareSlots), start);
+  const isTicketSlot = (slot: TicketSlot | NewSlot): slot is TicketSlot => 'ticket' in slot;
+  const sharingTickets = (slot: TicketSlot | NewSlot) => sharingOf(slot, slots, days).filter(isTicketSlot).map((other) => ticketId(other.ticket));
+  const newSlots = slots.filter((slot): slot is NewSlot => !isTicketSlot(slot)).sort((a, b) => a.order - b.order);
+  return {
+    items: newSlots.map((slot) => ({
+      key: slot.request.key,
+      hours: slot.request.hours,
+      dueDate: slot.request.dueDate,
+      suggestedDueDate: suggested.get(slot)!,
+      plannedFinishDay: slot.plannedFinishDay,
+      atRisk: slot.atRisk,
+      sameDueDate: tickets.filter((ticket) => !ticket.isFinished && ticket.dueDate === slot.dueDate).map(ticketId),
+      sharingTickets: sharingTickets(slot),
+    })),
+    plan: {
+      start,
+      days: days.map(({ date, entries }) => ({
+        date,
+        hours: entries.reduce((sum, entry) => sum + entry.hundredths, 0) / 100,
+        entries: entries.map(({ slot, hundredths }) => ({ ...(isTicketSlot(slot) ? ticketId(slot.ticket) : { key: slot.request.key }), hours: hundredths / 100 })),
+      })),
+    },
+    replan: tickets.flatMap((ticket) => {
+      const slot = slots.find((candidate): candidate is TicketSlot => isTicketSlot(candidate) && candidate.ticket === ticket);
+      if (!slot?.atRisk || ticket.atRisk) return [];
+      const newKeys = sharingOf(slot, slots, days).flatMap((other) => (isTicketSlot(other) ? [] : [other.request.key]));
+      return [replanOf(ticket, today, { proposedDueDate: slot.plannedFinishDay, sharingTickets: sharingTickets(slot), newKeys })];
+    }),
   };
 }
 
 /**
  * The re-plan entry of an At risk ticket, with a comment in Vietnamese (the team's language, written to Taiga) naming
  * why its due date moves and the tickets sharing its days: `#12` for a ticket of its project, `alpha#12` for one of
- * another project.
+ * another project, and the key of new work about to be created. `planned` overrides the ticket's own plan (the plan
+ * with new work).
  */
-function replanOf(ticket: Ticket, today: string): ReplanEntry {
+function replanOf(
+  ticket: Ticket,
+  today: string,
+  planned: { proposedDueDate: string; sharingTickets: TicketId[]; newKeys: string[] } = { proposedDueDate: ticket.plannedFinishDay!, sharingTickets: ticket.sharingTickets, newKeys: [] },
+): ReplanEntry {
   const dueDate = ticket.dueDate!;
-  const proposedDueDate = ticket.plannedFinishDay!;
+  const { proposedDueDate } = planned;
   const passed = dueDate < today ? 'đã quá hạn, ' : '';
   const reason = `${passed}còn ${ticket.remainingWork}h việc, xếp ${DAY_HOURS} mỗi ngày làm việc theo thứ tự hạn thì xong ngày ${longDay(proposedDueDate)}`;
-  const refs = ticket.sharingTickets.map((id) => ticketLabel(id, ticket.project.slug));
+  const refs = [...planned.sharingTickets.map((id) => ticketLabel(id, ticket.project.slug)), ...planned.newKeys.map((key) => `${key} (sắp tạo)`)];
   const sharing = refs.length === 0 ? 'Không trùng ngày với ticket nào.' : `Trùng ngày với ${refs.join(', ')}.`;
   return {
     ...ticketId(ticket),
@@ -480,7 +633,7 @@ function replanOf(ticket: Ticket, today: string): ReplanEntry {
     subject: ticket.subject,
     dueDate,
     proposedDueDate,
-    sharingTickets: ticket.sharingTickets,
+    sharingTickets: planned.sharingTickets,
     comment: `Dời hạn từ ${longDay(dueDate)} sang ${longDay(proposedDueDate)}: ${reason}. ${sharing}`,
   };
 }
@@ -563,15 +716,15 @@ async function readSprintWork(
  * finishing day, due status and effort. Only finished tickets and Done stories that may have moved to Done or finished
  * in the range have their history read (one request each), with their project's statuses. With `sprints` (the
  * default), also the Sprint work of the projects in scope (`readSprintWork`). With `endOfDay`, the plan starts on the
- * next working day, as after 17:00 (`planStart`). A `projectName` no project of the user's matches is a
- * ProjectNotFoundError.
+ * next working day, as after 17:00 (`planStart`). With `newWork`, also the plan with that new work (`planNewWork`).
+ * A `projectName` no project of the user's matches is a ProjectNotFoundError.
  */
 export async function readTickets(
   client: TaigaClient,
   range: DayRange,
   now: Date,
   scope: TicketsScope = {},
-  { endOfDay = false, sprints = true }: { endOfDay?: boolean; sprints?: boolean } = {},
+  { endOfDay = false, sprints = true, newWork }: { endOfDay?: boolean; sprints?: boolean; newWork?: NewWorkRequest[] } = {},
 ): Promise<TicketsReport> {
   const today = localDay(now);
   const me = await client.getMe();
@@ -644,7 +797,8 @@ export async function readTickets(
     });
   }
   tickets.sort(compareTickets);
-  const plan = planTickets(tickets, planStart(now, endOfDay));
+  const start = planStart(now, endOfDay);
+  const plan = planTickets(tickets, start);
   const notFinished = tickets.filter((ticket) => !ticket.isFinished);
   const atRisk = tickets.filter((ticket) => ticket.atRisk);
   return {
@@ -667,6 +821,7 @@ export async function readTickets(
       atRisk: atRisk.map(ticketId),
     },
     replan: atRisk.map((ticket) => replanOf(ticket, today)),
+    newWork: newWork && newWork.length > 0 ? planNewWork(tickets, newWork, start, today) : null,
     notes: {
       bulkCloses: bulkCloses(tickets),
       missingEffort: tickets.filter((ticket) => ticket.effort === null).map(ticketId),
@@ -768,6 +923,24 @@ export function formatTicketsText(report: TicketsReport): string {
       'Re-plan, written to Taiga only once approved:',
       ...replan.map((entry) => `  ${ticketLabel(entry)} due ${entry.dueDate} -> ${entry.proposedDueDate}: ${entry.comment}`),
     );
+  }
+  if (report.newWork) {
+    const { items, replan: moves } = report.newWork;
+    lines.push(
+      '',
+      'New work, planned before the tickets due the same day:',
+      ...items.map((item) => {
+        const due = item.dueDate === null ? `due ${item.suggestedDueDate} (suggested)` : `due ${item.dueDate} (suggested ${item.suggestedDueDate})`;
+        const same = item.sameDueDate.length === 0 ? '' : `, same due date as ${labels(item.sameDueDate).join(', ')}`;
+        return `  ${item.key} ${item.hours}h: ${due}, planned finish ${item.plannedFinishDay}${item.atRisk ? ' (at risk)' : ''}${same}`;
+      }),
+    );
+    if (moves.length > 0) {
+      lines.push(
+        'Re-plan with the new work, written to Taiga only once approved:',
+        ...moves.map((entry) => `  ${ticketLabel(entry)} due ${entry.dueDate} -> ${entry.proposedDueDate}: ${entry.comment}`),
+      );
+    }
   }
   return `${lines.join('\n')}\n`;
 }

@@ -1,13 +1,13 @@
 ---
 name: taiga-apply-backlog
-description: "Show the Taiga plan of a backlog manifest, ask the status, assignee and estimate of each new story and task, then apply it after you confirm. Carries the BA's edits of taiga/<slug>/preview.md into the manifest first, when that file exists."
+description: "Show the Taiga plan of a backlog manifest, ask the status, assignee, estimate and due date of each new story and task, then apply it after you confirm. Carries the BA's edits of taiga/<slug>/preview.md into the manifest first, when that file exists."
 disable-model-invocation: true
-allowed-tools: Bash(npx taigent validate *) Bash(npx taigent preview *) Bash(npx taigent plan *) Bash(npx taigent apply *) Bash(npx taigent pull *) Bash(npx taigent projects *) PowerShell(npx taigent validate *) PowerShell(npx taigent preview *) PowerShell(npx taigent plan *) PowerShell(npx taigent apply *) PowerShell(npx taigent pull *) PowerShell(npx taigent projects *)
+allowed-tools: Bash(npx taigent validate *) Bash(npx taigent preview *) Bash(npx taigent plan *) Bash(npx taigent apply *) Bash(npx taigent pull *) Bash(npx taigent projects *) Bash(npx taigent tickets *) Bash(npx taigent due *) PowerShell(npx taigent validate *) PowerShell(npx taigent preview *) PowerShell(npx taigent plan *) PowerShell(npx taigent apply *) PowerShell(npx taigent pull *) PowerShell(npx taigent projects *) PowerShell(npx taigent tickets *) PowerShell(npx taigent due *)
 ---
 
 # Taiga apply backlog
 
-Push `taiga/<slug>/backlog.yaml` to Taiga in five moves: **plan**, ask the **on-create values** of the new stories and tasks, show the plan, **confirm**, **apply**. The `taigent` CLI makes every write. It matches items by their `src:<key>` tag (re-running is safe), never deletes anything, and writes status, assignee and estimate only once, when it creates an item (`on_create`, conventions §6.5); after that they belong to the people doing the work.
+Push `taiga/<slug>/backlog.yaml` to Taiga in five moves: **plan**, ask the **on-create values** of the new stories and tasks, show the plan, **confirm**, **apply**. The `taigent` CLI makes every write. It matches items by their `src:<key>` tag (re-running is safe), never deletes anything, and writes status, assignee, estimate and due date only once, when it creates an item (`on_create`, conventions §6.5); after that they belong to the people doing the work.
 
 ## 0. Check the setup
 
@@ -75,15 +75,21 @@ Ask the user, in one message, for each new story and task (`#key subject`):
 - **Assignee**: a username from `members`, several for a story; may be left empty (a BA defines the work, a developer takes it later).
 - **Estimate**: points per role for a story, the hour attribute for a task; may be left empty (the developer estimates later on Taiga).
 
-Items the user already gave values for in this conversation: propose those and ask only for confirmation. Write the answers into each item's `on_create` (`status`, `assignee`, story `points`, `custom_attributes`), leaving out what the user left empty; an attribute already under the item's own `custom_attributes` stays there. Run `npx taigent validate --project <slug>` until exit 0, then `npx taigent plan --project <slug>` again: exit 4 with rule `on-create-value` names a value the project lacks (its message lists the valid ones); fix it with the user and plan again.
+Items the user already gave values for in this conversation: propose those and ask only for confirmation. Write the answers into each item's `on_create` (`status`, `assignee`, story `points`, `custom_attributes`), leaving out what the user left empty; an attribute already under the item's own `custom_attributes` stays there.
 
-Done when every new story and task has `on_create` with at least its status, and plan exits 3.
+Then the **due date**, with a suggestion for each item assigned to the logged-in user (alone, or first) that has an estimate. Its hours are the sum of its story points (1 point = 1 hour) or the task's hour attribute. Run `npx taigent tickets --from <Monday> --to <Sunday> --new <KEY>=<hours> --new … --json` for the current week, one `--new` per such item in plan order. `user.username` is the logged-in user; `newWork.items[].suggestedDueDate` is the earliest working day the item can be due without pushing any of their tickets late. Ask, in one message, the due date of every new item: propose the suggested day where there is one, otherwise ask with no proposal (work assigned to someone else, or no estimate); a due date may stay empty.
+
+When the user picks a day other than the suggestion, run the command again with `--new <KEY>=<hours>@<day>` for the picked days (and `--new <KEY>=<hours>` for the others). For each item, list `sameDueDate`: the tickets already due that day. `newWork.replan` lists the tickets the new work would push late, each with its `proposedDueDate` and drafted `comment`. When it is not empty, show each entry (`<project>#<ref> <subject>: <dueDate> → <proposedDueDate>`) and ask whether to move those tickets; a ticket due the same day that still fits needs no move, so say so. Keep the entries the user agrees to move for step 6; moving none is a valid answer.
+
+Write each due date into the item's `on_create.due_date`. Run `npx taigent validate --project <slug>` until exit 0, then `npx taigent plan --project <slug>` again: exit 4 with rule `on-create-value` names a value the project lacks (its message lists the valid ones); fix it with the user and plan again.
+
+Done when every new story and task has `on_create` with at least its status, every due date question is answered, and plan exits 3.
 
 ## 5. Show the plan and ask
 
 When step 2 carried edits, first list them per key (`field: from → to`) and the edits left out.
 
-Show the plan output exactly as printed: every `create`, `update` and `link` line (a create shows its `[on create: …]` values), the orphans, the stale links and the summary line. When it has `update` lines, also run `npx taigent plan --project <slug> --json` and show each update's `changes` as `field: from → to` (an issue's `type`, `severity` and `priority` hold ids: show their `names`). Orphans are items on Taiga whose key left the manifest; stale links are stories linked on Taiga to an epic other than their manifest epic. `taigent` keeps both on Taiga as they are, so say that.
+Show the plan output exactly as printed: every `create`, `update` and `link` line (a create shows its `[on create: …]` values), the orphans, the stale links and the summary line, then the tickets the user agreed to move in step 4 (`<project>#<ref>: <dueDate> → <proposedDueDate>`). When it has `update` lines, also run `npx taigent plan --project <slug> --json` and show each update's `changes` as `field: from → to` (an issue's `type`, `severity` and `priority` hold ids: show their `names`). Orphans are items on Taiga whose key left the manifest; stale links are stories linked on Taiga to an epic other than their manifest epic. `taigent` keeps both on Taiga as they are, so say that.
 
 Then ask: "Apply these changes to Taiga project `<slug>`?" and end your turn. Go on only when the user explicitly confirms this plan; any other reply ends the skill with Taiga untouched.
 
@@ -93,8 +99,9 @@ After the confirmation:
 
 1. Run `npx taigent plan --project <slug>` again. When its operations differ from the plan the user confirmed (the manifest or Taiga changed meanwhile), show the new plan and return to step 5.
 2. Run `npx taigent apply --project <slug> --yes`.
+3. Once apply exits 0, move each ticket the user agreed to move in step 4: `npx taigent due --project <project> <ref> <proposedDueDate> <comment>`, with the entry's own project, day and drafted comment.
 
-Done when apply exits 0.
+Done when apply exits 0 and every agreed move is written.
 
 - **Exit 6, blocked**: an item was changed on Taiga after the plan; nothing was written. Settle it as in step 3 and return to step 3.
 - **Exit 5, conflict**: an item changed on Taiga during apply; nothing was overwritten. Show the message and return to step 3.
@@ -102,6 +109,6 @@ Done when apply exits 0.
 
 ## 7. Report
 
-Report apply's summary line (created, updated, linked, unchanged) and remind the user to commit `taiga/<slug>/state.json` together with the manifest. When `preview.md` exists, refresh both copies as in step 2.7 (the items now show their Taiga refs), and remind the user that `preview.md` and `.preview/` are working copies, not to be committed.
+Report apply's summary line (created, updated, linked, unchanged) and each due date moved (`taigent due`'s line), and remind the user to commit `taiga/<slug>/state.json` together with the manifest. When `preview.md` exists, refresh both copies as in step 2.7 (the items now show their Taiga refs), and remind the user that `preview.md` and `.preview/` are working copies, not to be committed.
 
-This skill reaches Taiga only through `npx taigent`, and writes only through `npx taigent apply --yes` after the user's confirmation (`docs/taiga/conventions.md` §10).
+This skill reaches Taiga only through `npx taigent`, and writes only through `npx taigent apply --yes` after the user's confirmation, and `npx taigent due` for the user's own tickets they agreed to move (`docs/taiga/conventions.md` §10).

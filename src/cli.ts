@@ -63,7 +63,7 @@ import { checkInstall, type InstallCheck, mcpCheckTarget, type SetupClient, Setu
 import { compareSkills, SKILLS_SOURCE, SKILLS_TARGET, SkillsSourceMissingError, syncSkills } from './skills.ts';
 import { TaigaAuthError, type TaigaAuthorizer, TaigaClient, TaigaConflictError, TaigaError } from './taiga/client.ts';
 import { commentTicket, parseRef, setTicketDueDate, setTicketStatus, TicketError } from './ticket.ts';
-import { dayRange, formatTicketsText, readTickets } from './tickets.ts';
+import { dayRange, formatTicketsText, type NewWorkRequest, parseNewWork, readTickets } from './tickets.ts';
 import { describeUploadOperation, executeUpload, planUpload, readUploadRemote, UploadTooLargeError } from './upload.ts';
 
 const USAGE = `Usage: taigent <command> [--project <slug>] [options]
@@ -98,9 +98,10 @@ Commands:
             --from to --to, by progress group, with finishing day and due status, the plan of their remaining work by
             working day, warnings and the re-plan of tickets at risk, and the sprints of those days you take part in
             (your stories and tasks, with every task of those stories and who does it); --eod plans from the next
-            working day (read-only)
+            working day; --new plans new work with them and suggests its due date (read-only)
   projects  List the Taiga projects you are a member of, with admin rights and whether taiga/<slug>/ exists; with
-            --project, that project's issue types, severities and priorities (read-only)
+            --project, that project's issue types, severities and priorities, and what an on_create may name:
+            statuses, members, roles with points and the points scale, custom attributes (read-only)
   report    Progress of --project by sprint (stories, tasks and points done, blocked stories) and by epic, and its
             stories in no sprint (read-only)
   snapshot  Read every epic and every open story, task and issue of --project, hand-made ones too, with their full
@@ -138,6 +139,9 @@ Options:
   --from, --to      tickets: first and last day (YYYY-MM-DD, inclusive, local time zone); sprint create: the
                     sprint's first and last day
   --eod             tickets: plan from the next working day, as the end-of-day reminder does
+  --new <KEY>=<hours>[@<YYYY-MM-DD>]  tickets, repeatable: a story or task about to be created and assigned to you,
+                    planned with your tickets: its suggested due date, the tickets due that day, and the re-plan of
+                    the tickets it would push late
   --name <name>     sprint create, sprint add: the sprint's name
   --ref <n>, --key <KEY>  adopt: the Taiga ref of the hand-made item and the key of the new backlog item; pull: --key
                     only, the backlog item to pull (default: every blocked item)
@@ -234,6 +238,8 @@ interface Options {
   dueDate?: string;
   /** `tickets --eod`: plan from the next working day, as the end-of-day reminder does. */
   eod: boolean;
+  /** `tickets --new`: new work to plan with the tickets. */
+  newWork?: NewWorkRequest[];
   /** `adopt`: key of the new backlog item (`--key`); `pull`: the backlog item to pull, absent for every blocked one. */
   key?: string;
   /** `adopt`: the manifest parent of the new backlog item (`--epic` for a story, `--story` for a task). */
@@ -294,6 +300,7 @@ const OPTIONS = {
   yes: { type: 'boolean', default: false },
   'dry-run': { type: 'boolean', default: false },
   eod: { type: 'boolean', default: false },
+  new: { type: 'string', multiple: true },
   help: { type: 'boolean', short: 'h', default: false },
 } as const satisfies ParseArgsOptionsConfig;
 
@@ -443,6 +450,18 @@ function parseOptions(argv: string[]): Options | 'help' {
   if (values['cache-dir'] !== undefined && command !== 'metrics') throw new UsageError('--cache-dir applies only to metrics');
   if (values['cache-dir'] === '') throw new UsageError('--cache-dir needs a directory');
   if (values.eod && command !== 'tickets') throw new UsageError('--eod applies only to tickets');
+  let newWork: NewWorkRequest[] | undefined;
+  if (values.new !== undefined) {
+    if (command !== 'tickets') throw new UsageError('--new applies only to tickets');
+    newWork = values.new.map((value) => {
+      const parsed = parseNewWork(value);
+      if (!parsed) throw new UsageError(`--new needs <KEY>=<hours>[@<YYYY-MM-DD>] with hours above 0 (e.g. AUTH-LOGIN=5@2026-12-08), got "${value}"`);
+      return parsed;
+    });
+    const keys = newWork.map((item) => item.key);
+    const twice = keys.find((key, index) => keys.indexOf(key) !== index);
+    if (twice !== undefined) throw new UsageError(`--new names ${twice} twice`);
+  }
   if (values['project-name'] !== undefined) {
     if (command !== 'tickets') throw new UsageError('--project-name applies only to tickets');
     if (values.project !== undefined) throw new UsageError('tickets takes --project or --project-name, not both');
@@ -484,6 +503,7 @@ function parseOptions(argv: string[]): Options | 'help' {
     yes: values.yes,
     dryRun: values['dry-run'],
     eod: values.eod,
+    newWork,
   };
 }
 
@@ -1099,7 +1119,7 @@ async function runTickets(run: Run): Promise<number> {
   const client = await connectTaiga(run);
   const project = options.project === undefined ? undefined : await client.getProjectBySlug(options.project);
   const scope = project !== undefined ? { project } : options.projectName !== undefined ? { projectName: options.projectName } : {};
-  const report = await readTickets(client, dayRange(options.from!, options.to!), now, scope, { endOfDay: options.eod });
+  const report = await readTickets(client, dayRange(options.from!, options.to!), now, scope, { endOfDay: options.eod, newWork: options.newWork });
   emit(run, report, () => formatTicketsText(report));
   return ExitCode.Ok;
 }

@@ -2,7 +2,7 @@
 name: taiga-create-user-story
 description: "Write one user story in the user story format (Mike Cohn + Gherkin) under an existing epic, adopting a hand-made epic when it fits best, then create it on Taiga after you confirm."
 disable-model-invocation: true
-allowed-tools: Bash(npx taigent validate *) Bash(npx taigent snapshot *) Bash(npx taigent adopt *) Bash(npx taigent plan *) Bash(npx taigent apply *) Bash(npx taigent projects *) PowerShell(npx taigent validate *) PowerShell(npx taigent snapshot *) PowerShell(npx taigent adopt *) PowerShell(npx taigent plan *) PowerShell(npx taigent apply *) PowerShell(npx taigent projects *)
+allowed-tools: Bash(npx taigent validate *) Bash(npx taigent snapshot *) Bash(npx taigent adopt *) Bash(npx taigent plan *) Bash(npx taigent apply *) Bash(npx taigent projects *) Bash(npx taigent tickets *) Bash(npx taigent due *) PowerShell(npx taigent validate *) PowerShell(npx taigent snapshot *) PowerShell(npx taigent adopt *) PowerShell(npx taigent plan *) PowerShell(npx taigent apply *) PowerShell(npx taigent projects *) PowerShell(npx taigent tickets *) PowerShell(npx taigent due *)
 ---
 
 # Taiga create user story
@@ -58,7 +58,9 @@ Add the story at the end of the chosen epic's `stories`, with a new key `<EPIC>-
 
 Then ask the story's **on-create values** (conventions §6.5), in one message, with the names from `npx taigent projects --project <slug> --json`: its **status** (always ask; propose the first status, `New`, or the closed status when the work is already done), its **assignee** (usernames from `members`; may stay empty) and its **estimate** (points per role from `pointsRoles` and `points`, e.g. `Back` for backend work; may stay empty, a developer estimates later). Values the user already gave in this conversation: propose them and ask only for confirmation. Write them into the story's `on_create`, leaving out what stays empty.
 
-Run `npx taigent validate --project <slug>`; on exit 4 fix every listed problem and run it again. Done when it exits 0 and the story's `on_create` holds at least its status.
+Then ask its **due date** (may stay empty). When the story is assigned to the logged-in user (alone, or first) and has points, propose a day: run `npx taigent tickets --from <Monday> --to <Sunday> --new <KEY>=<hours> --json` for the current week, the hours being the sum of its points (1 point = 1 hour); `user.username` is the logged-in user and `newWork.items[0].suggestedDueDate` the earliest working day it can be due without pushing any of their tickets late. When the user picks another day, run it again with `--new <KEY>=<hours>@<day>`: name the tickets in `sameDueDate` (already due that day), and when `newWork.replan` is not empty, show each entry (`<project>#<ref> <subject>: <dueDate> → <proposedDueDate>`) and ask whether to move those tickets; a ticket due the same day that still fits needs no move. Keep the entries the user agrees to move for step 8. Write the day into `on_create.due_date`.
+
+Run `npx taigent validate --project <slug>`; on exit 4 fix every listed problem and run it again. Done when it exits 0, the story's `on_create` holds at least its status, and the due date question is answered.
 
 ## 7. Plan
 
@@ -72,13 +74,14 @@ Run `npx taigent plan --project <slug> --json`. Ignore the `skip` operations: th
 
 ## 8. Confirm and apply
 
-Show the story as Taiga will render it (§6.1 rendered layout: Use case, then Acceptance criteria), its on-create values (status, assignee, estimate), the adopted epic when there is one (`#<ref>` subject → key `<KEY>`, only its `src:` tag is added) and the plan lines, then ask once: "Create this story on Taiga project `<slug>`?" (with an adopted epic: "Adopt epic `#<ref>` and create this story under it on Taiga project `<slug>`?") and end your turn. Any reply other than an explicit yes ends the skill; the manifest edits stay for the user to keep or revert.
+Show the story as Taiga will render it (§6.1 rendered layout: Use case, then Acceptance criteria), its on-create values (status, assignee, estimate, due date), the tickets the user agreed to move in step 6 (`<project>#<ref>: <dueDate> → <proposedDueDate>`), the adopted epic when there is one (`#<ref>` subject → key `<KEY>`, only its `src:` tag is added) and the plan lines, then ask once: "Create this story on Taiga project `<slug>`?" (with an adopted epic: "Adopt epic `#<ref>` and create this story under it on Taiga project `<slug>`?") and end your turn. Any reply other than an explicit yes ends the skill; the manifest edits stay for the user to keep or revert.
 
 After the yes:
 
 1. Run `npx taigent plan --project <slug> --json` again. When its non-`skip` operations are no longer exactly the expected operations, show the new plan and go back to step 7.
 2. Run `npx taigent apply --project <slug> --yes`. Exit 6: see step 1. Exit 5: show the message and stop; re-running this skill resumes.
+3. Once apply exits 0, move each ticket the user agreed to move: `npx taigent due --project <project> <ref> <proposedDueDate> <comment>`, with the entry's own project, day and drafted comment.
 
-Done when apply exits 0. Report the story's ref (from `taiga/<slug>/state.json`, under its key) and its URL, `<Taiga web host>/project/<slug>/us/<ref>`, and remind the user to commit `taiga/<slug>/backlog.yaml` together with `taiga/<slug>/state.json`.
+Done when apply exits 0 and every agreed move is written. Report the story's ref (from `taiga/<slug>/state.json`, under its key) and its URL, `<Taiga web host>/project/<slug>/us/<ref>`, each due date moved, and remind the user to commit `taiga/<slug>/backlog.yaml` together with `taiga/<slug>/state.json`.
 
-This skill reaches Taiga only through `npx taigent`: `snapshot`, `adopt` and `plan` read it (`adopt` writes only `backlog.yaml` and the `adopted` entry of `state.json`), and it writes only through `npx taigent apply --yes` after the user's confirmation (`docs/taiga/conventions.md` §10).
+This skill reaches Taiga only through `npx taigent`: `snapshot`, `adopt`, `plan` and `tickets` read it (`adopt` writes only `backlog.yaml` and the `adopted` entry of `state.json`), and it writes only through `npx taigent apply --yes` after the user's confirmation, and `npx taigent due` for the user's own tickets they agreed to move (`docs/taiga/conventions.md` §10).

@@ -19,6 +19,7 @@ const BACKLOG = (me: string) => `epics:
           status: ready
           assignee: [${me}, Lan]
           points: { Back: 5, front: 3 }
+          due_date: 2026-12-08
           custom_attributes: { Spent Time: 2 }
         tasks:
           - key: IMG-VIEWER-UI
@@ -26,6 +27,7 @@ const BACKLOG = (me: string) => `epics:
             on_create:
               status: In progress
               assignee: lan
+              due_date: 2026-12-04
               custom_attributes: { Estimate: 6 }
 `;
 
@@ -49,8 +51,8 @@ test('apply creates stories and tasks with their on_create status, assignees, po
 
   const plan = await h.taigent(['plan', '--project', 'demo']);
   assert.equal(plan.code, 3, plan.stderr);
-  assert.match(plan.stdout, new RegExp(`create story IMG-VIEWER .*\\[on create: status Ready; assignees ${me.username}, Lan; points Back 5, Front 3; Spent Time: 2\\]`));
-  assert.match(plan.stdout, /create task IMG-VIEWER-UI .*\[on create: status In progress; assignee Lan; Estimate: 6\]/);
+  assert.match(plan.stdout, new RegExp(`create story IMG-VIEWER .*\\[on create: status Ready; assignees ${me.username}, Lan; points Back 5, Front 3; due 2026-12-08; Spent Time: 2\\]`));
+  assert.match(plan.stdout, /create task IMG-VIEWER-UI .*\[on create: status In progress; assignee Lan; due 2026-12-04; Estimate: 6\]/);
 
   const result = await h.taigent(['apply', '--project', 'demo', '--yes']);
 
@@ -64,9 +66,11 @@ test('apply creates stories and tasks with their on_create status, assignees, po
   assert.deepEqual(story!.assigned_users, [me.id, lan.id]);
   assert.deepEqual(story!.points, { [role('Back')]: point(5), [role('Front')]: point(3) });
   assert.equal(story!.total_points, 8);
+  assert.equal(story!.due_date, '2026-12-08');
   assert.deepEqual(attributeValues(h, 'userstory', story!.id), { [String(spent.id)]: 2 });
   assert.equal(task!.status_name, 'In progress');
   assert.equal(task!.assigned_to, lan.id);
+  assert.equal(task!.due_date, '2026-12-04');
   assert.deepEqual(attributeValues(h, 'task', task!.id), { [String(estimate.id)]: 6 });
 });
 
@@ -142,6 +146,7 @@ test('validate checks the shape of on_create offline', async (t) => {
         custom_attributes: { Spent Time: 1 }
         on_create:
           status: ''
+          due_date: 08/12/2026
           assignee: [an, An]
           points: { Back: big }
           custom_attributes: { Spent Time: 2 }
@@ -163,6 +168,7 @@ test('validate checks the shape of on_create offline', async (t) => {
     [
       ['epics[0].stories[0].on_create.sprint', 'known-field'],
       ['epics[0].stories[0].on_create.status', 'required'],
+      ['epics[0].stories[0].on_create.due_date', 'type'],
       ['epics[0].stories[0].on_create.assignee', 'on-create'],
       ['epics[0].stories[0].on_create.points.Back', 'type'],
       ['epics[0].stories[0].on_create.custom_attributes.Spent Time', 'on-create'],

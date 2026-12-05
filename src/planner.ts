@@ -79,16 +79,20 @@ export interface ItemFields extends Partial<Record<IssueValueField, number>> {
   assigned_to?: number;
   assigned_users?: number[];
   points?: Record<string, number>;
+  /** YYYY-MM-DD. */
+  due_date?: string;
 }
 
 /**
  * The `on_create` values of a new story or task as Taiga names them, for people reading the plan (its ids are in the
- * create's `fields`): status name, assignees' usernames, points value by role name, and attribute values written once.
+ * create's `fields`): status name, assignees' usernames, points value by role name, due date, and attribute values
+ * written once.
  */
 export interface OnCreateValues {
   status?: string;
   assignees?: string[];
   points?: Record<string, number>;
+  due_date?: string;
   custom_attributes?: Record<string, AttributeValue>;
 }
 
@@ -329,13 +333,14 @@ export function describePlanOperation(op: Operation): string {
   }
 }
 
-/** `  [on create: status Ready; assignees an, binh; points Back 5; Estimate 6]`, or '' without `on_create`. */
+/** `  [on create: status Ready; assignees an, binh; points Back 5; due 2026-12-08; Estimate 6]`, or '' without `on_create`. */
 function describeOnCreate(values: OnCreateValues | undefined): string {
   if (!values) return '';
   const parts = [
     ...(values.status !== undefined ? [`status ${values.status}`] : []),
     ...(values.assignees ? [`${values.assignees.length > 1 ? 'assignees' : 'assignee'} ${values.assignees.join(', ')}`] : []),
     ...(values.points ? [`points ${Object.entries(values.points).map(([role, value]) => `${role} ${value}`).join(', ')}`] : []),
+    ...(values.due_date !== undefined ? [`due ${values.due_date}`] : []),
     ...(values.custom_attributes ? [formatAttributes({}, values.custom_attributes)] : []),
   ];
   return parts.length > 0 ? `  [on create: ${parts.join('; ')}]` : '';
@@ -370,6 +375,11 @@ function resolveOnCreate(
       fields.status = status.id;
       values.status = status.name;
     } else problem('status', `status "${onCreate.status}" is not a ${what} status of the project; ${what} statuses on Taiga: ${quoted(statuses.map((s) => s.name))}`);
+  }
+
+  if (onCreate.dueDate !== undefined) {
+    fields.due_date = onCreate.dueDate;
+    values.due_date = onCreate.dueDate;
   }
 
   if (onCreate.assignees.length > 0) {
