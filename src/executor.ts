@@ -107,8 +107,10 @@ export async function executePlan({ plan, baselines }: PlannedBacklog, client: T
           state.items[op.key] = { type: op.type, id: item.id, ref: item.ref, version: item.version, baseline: values ? { ...baseline, custom_attributes: before } : baseline };
           if (op.action === 'adopt') delete state.adopted[op.key];
           const valuesVersion = op.action === 'create' ? undefined : op.changes.custom_attributes?.version;
-          if (values) {
-            await writeAttributes(op.type, item.id, values, valuesVersion, attributes, client);
+          // `on_create` attribute values are written once with the new item and never enter its baseline.
+          const once = op.action === 'create' ? op.on_create?.custom_attributes : undefined;
+          if (values || once) {
+            await writeAttributes(op.type, item.id, { ...once, ...values }, valuesVersion, attributes, client);
             state.items[op.key]!.baseline = baseline;
           }
           applied = { action: op.action, type: op.type, key: op.key, id: item.id, ref: item.ref, result: RESULT[op.action] };

@@ -8,7 +8,9 @@ import {
   type AttributeValue,
   type Backlog,
   type LegacyStoryCreate,
+  type OnCreate,
   type UnknownIssueValue,
+  type UnresolvedOnCreate,
 } from './manifest/backlog.ts';
 import {
   backlogKeyOf,
@@ -33,6 +35,7 @@ import {
   type TaigaIssue,
   type TaigaIssueValue,
   type TaigaItem,
+  type TaigaProjectDetail,
   type TaigaTask,
 } from './taiga/client.ts';
 
@@ -60,13 +63,33 @@ export interface RemoteState {
   customAttributes: Record<ItemType, readonly TaigaCustomAttribute[]>;
   /** Current custom attribute values, by item id, of the existing items that declare attributes in the manifest. */
   attributeValues: Record<ItemType, ReadonlyMap<number, TaigaAttributeValues>>;
+  /** What the `on_create` names of new stories and tasks resolve against: members, roles, points and statuses. */
+  projectValues: Pick<TaigaProjectDetail, 'members' | 'roles' | 'points' | 'statuses'>;
 }
 
-/** Fields of a new item; an issue's also hold the ids of its type, severity and priority. */
+/**
+ * Fields of a new item; an issue's also hold the ids of its type, severity and priority, a story's or task's the ids
+ * its `on_create` resolved to (status, assignees, points: role id → points id).
+ */
 export interface ItemFields extends Partial<Record<IssueValueField, number>> {
   subject: string;
   description: string;
   tags: string[];
+  status?: number;
+  assigned_to?: number;
+  assigned_users?: number[];
+  points?: Record<string, number>;
+}
+
+/**
+ * The `on_create` values of a new story or task as Taiga names them, for people reading the plan (its ids are in the
+ * create's `fields`): status name, assignees' usernames, points value by role name, and attribute values written once.
+ */
+export interface OnCreateValues {
+  status?: string;
+  assignees?: string[];
+  points?: Record<string, number>;
+  custom_attributes?: Record<string, AttributeValue>;
 }
 
 /**
@@ -99,8 +122,19 @@ export interface FieldChanges extends Partial<Record<IssueValueField, IssueValue
 }
 
 export type Operation =
-  /** `parent`: key of the epic (story) or story (task) the new item belongs to. */
-  | { action: 'create'; type: ItemType; key: string; parent?: string; fields: ItemFields; custom_attributes?: Record<string, AttributeValue> }
+  /**
+   * `parent`: key of the epic (story) or story (task) the new item belongs to. `on_create`: the story's or task's
+   * `on_create` as Taiga names it (its ids are in `fields`; its attribute values are written with `custom_attributes`).
+   */
+  | {
+      action: 'create';
+      type: ItemType;
+      key: string;
+      parent?: string;
+      fields: ItemFields;
+      custom_attributes?: Record<string, AttributeValue>;
+      on_create?: OnCreateValues;
+    }
   | { action: 'update'; type: ItemType; key: string; id: number; ref: number; version: number; changes: FieldChanges }
   /**
    * Takes over the hand-made item the manifest's `ref` names (no item carries `src:<key>` yet): `changes.tags` adds
@@ -248,6 +282,20 @@ export class UnknownIssueValueError extends Error {
   }
 }
 
+/**
+ * Stories or tasks to create name an `on_create` status, assignee, role, points value or custom attribute the project
+ * does not define. Only known once Taiga is read; the caller reports them as manifest issues (rule `on-create-value`).
+ */
+export class OnCreateValueError extends Error {
+  readonly values: readonly UnresolvedOnCreate[];
+
+  constructor(values: readonly UnresolvedOnCreate[]) {
+    super(values.map((value) => value.message).join('; '));
+    this.name = 'OnCreateValueError';
+    this.values = values;
+  }
+}
+
 /** ` Name: from -> to; …` for the attribute values an operation sets. */
 function formatAttributes(from: Record<string, unknown>, to: Record<string, unknown>): string {
   return Object.entries(to)
@@ -260,7 +308,7 @@ export function describePlanOperation(op: Operation): string {
   switch (op.action) {
     case 'create': {
       const attributes = op.custom_attributes ? `  [custom attributes ${formatAttributes({}, op.custom_attributes)}]` : '';
-      return `create ${op.type} ${op.key}  "${op.fields.subject}"${op.parent ? `  (in ${op.type === 'task' ? 'story' : 'epic'} ${op.parent})` : ''}${attributes}`;
+      return `create ${op.type} ${op.key}  "${op.fields.subject}"${op.parent ? `  (in ${op.type === 'task' ? 'story' : 'epic'} ${op.parent})` : ''}${attributes}${describeOnCreate(op.on_create)}`;
     }
     case 'update':
     case 'adopt': {
@@ -279,6 +327,91 @@ export function describePlanOperation(op: Operation): string {
     case 'skip':
       return `${op.type} ${op.key}  (#${op.ref}, id ${op.id}, unchanged)`;
   }
+}
+
+/** `  [on create: status Ready; assignees an, binh; points Back 5; Estimate 6]`, or '' without `on_create`. */
+function describeOnCreate(values: OnCreateValues | undefined): string {
+  if (!values) return '';
+  const parts = [
+    ...(values.status !== undefined ? [`status ${values.status}`] : []),
+    ...(values.assignees ? [`${values.assignees.length > 1 ? 'assignees' : 'assignee'} ${values.assignees.join(', ')}`] : []),
+    ...(values.points ? [`points ${Object.entries(values.points).map(([role, value]) => `${role} ${value}`).join(', ')}`] : []),
+    ...(values.custom_attributes ? [formatAttributes({}, values.custom_attributes)] : []),
+  ];
+  return parts.length > 0 ? `  [on create: ${parts.join('; ')}]` : '';
+}
+
+/** Lowercased and trimmed, the way `on_create` names match Taiga's (`taigent status` matches statuses the same way). */
+const fold = (name: string) => name.trim().toLowerCase();
+
+/**
+ * Resolves the `on_create` of a new story or task (`at`: its manifest path) against the project: the ids to send with
+ * the create, and the values as Taiga names them. Each name the project does not define is added to `problems`.
+ */
+function resolveOnCreate(
+  type: 'story' | 'task',
+  key: string,
+  onCreate: OnCreate,
+  at: string,
+  project: RemoteState['projectValues'],
+  attributes: readonly TaigaCustomAttribute[],
+  problems: UnresolvedOnCreate[],
+): { fields: Partial<ItemFields>; values: OnCreateValues } {
+  const what = type === 'story' ? 'user story' : 'task';
+  const problem = (field: string, message: string) => problems.push({ key, path: `${at}.on_create.${field}`, message: `${key}: ${message}` });
+  const quoted = (names: readonly string[]) => names.map((name) => `"${name}"`).join(', ') || 'none';
+  const fields: Partial<ItemFields> = {};
+  const values: OnCreateValues = {};
+
+  if (onCreate.status !== undefined) {
+    const statuses = project.statuses[type];
+    const status = statuses.find((candidate) => fold(candidate.name) === fold(onCreate.status!) || candidate.slug === fold(onCreate.status!));
+    if (status) {
+      fields.status = status.id;
+      values.status = status.name;
+    } else problem('status', `status "${onCreate.status}" is not a ${what} status of the project; ${what} statuses on Taiga: ${quoted(statuses.map((s) => s.name))}`);
+  }
+
+  if (onCreate.assignees.length > 0) {
+    const members = onCreate.assignees.map((name) => {
+      const member = project.members.find((candidate) => fold(candidate.username) === fold(name));
+      if (!member) problem('assignee', `assignee "${name}" is not a member of the project; members on Taiga: ${quoted(project.members.map((m) => m.username))}`);
+      return member;
+    });
+    if (members.every((member) => member !== undefined)) {
+      fields.assigned_to = members[0]!.id;
+      if (type === 'story') fields.assigned_users = members.map((member) => member.id);
+      values.assignees = members.map((member) => member.username);
+    }
+  }
+
+  const estimates = Object.entries(onCreate.points);
+  if (estimates.length > 0) {
+    const computable = project.roles.filter((role) => role.computable);
+    const points: Record<string, number> = {};
+    const byRole: Record<string, number> = {};
+    for (const [name, value] of estimates) {
+      const role = computable.find((candidate) => fold(candidate.name) === fold(name) || candidate.slug === fold(name));
+      const point = project.points.find((candidate) => candidate.value === value);
+      if (!role) problem(`points.${name}`, `"${name}" is not a role whose points count on the project; roles with points on Taiga: ${quoted(computable.map((r) => r.name))}`);
+      else if (String(role.id) in points) problem(`points.${name}`, `role ${role.name} is given points twice`);
+      if (!point) problem(`points.${name}`, `${value} is not a points value of the project; points on Taiga: ${quoted(project.points.flatMap((p) => (p.value === null ? [] : [p.name])))}`);
+      if (!role || !point || String(role.id) in points) continue;
+      points[String(role.id)] = point.id;
+      byRole[role.name] = value;
+    }
+    if (Object.keys(byRole).length === estimates.length) {
+      fields.points = points;
+      values.points = byRole;
+    }
+  }
+
+  const declared = Object.entries(onCreate.customAttributes);
+  for (const [name] of declared) {
+    if (!attributes.some((attribute) => attribute.name === name)) problem(`custom_attributes.${name}`, `custom attribute "${name}" is not defined for ${what}s on the project; ${what} attributes on Taiga: ${quoted(attributes.map((a) => a.name))}`);
+  }
+  if (declared.length > 0) values.custom_attributes = onCreate.customAttributes;
+  return { fields, values };
 }
 
 /** How messages name each item type. */
@@ -345,6 +478,7 @@ export function buildPlan(backlog: Backlog, remote: RemoteState, state: Pick<Sta
   const unknownAttributes: string[] = [];
   const legacyCreates: LegacyStoryCreate[] = [];
   const unknownIssueValues: UnknownIssueValue[] = [];
+  const unresolvedOnCreate: UnresolvedOnCreate[] = [];
   const blocked: BlockedItem[] = [];
   const baselines = new Map<string, ManagedValues>();
   const counterparts = new Map<string, Counterpart>();
@@ -352,9 +486,10 @@ export function buildPlan(backlog: Backlog, remote: RemoteState, state: Pick<Sta
   /**
    * Plans create/update/adopt/skip for one manifest item from its managed values, those of its Taiga counterpart
    * (tagged `src:<key>`, or adopted by `ref`) and its baseline, or blocks it. Returns the counterpart, if any, and the
-   * fields to write (none when blocked). `values`: an issue's type, severity and priority ids.
+   * fields to write (none when blocked). `values`: an issue's type, severity and priority ids. `at`: a story's or
+   * task's manifest path, which names the problems of its `on_create`.
    */
-  function reconcile(entry: ManifestItem, values?: Record<IssueValueField, number>): { existing?: TaigaItem; differing?: ManagedField[] } {
+  function reconcile(entry: ManifestItem, values?: Record<IssueValueField, number>, at?: string): { existing?: TaigaItem; differing?: ManagedField[] } {
     const { type } = entry;
     const { key } = entry.item;
     const tag = srcTag(key);
@@ -379,13 +514,18 @@ export function buildPlan(backlog: Backlog, remote: RemoteState, state: Pick<Sta
         return { differing: [] };
       }
       const parent = entry.type === 'story' ? entry.epic : entry.type === 'task' ? entry.story : undefined;
+      const resolved =
+        (entry.type === 'story' || entry.type === 'task') && entry.item.onCreate
+          ? resolveOnCreate(entry.type, key, entry.item.onCreate, at!, remote.projectValues, defined, unresolvedOnCreate)
+          : undefined;
       operations.push({
         action: 'create',
         type,
         key,
         ...(parent && { parent }),
-        fields: { subject: want.subject, description: want.description, tags: [...new Set([...want.tags, tag])], ...values },
+        fields: { subject: want.subject, description: want.description, tags: [...new Set([...want.tags, tag])], ...values, ...resolved?.fields },
         ...(declared.length > 0 && { custom_attributes: entry.item.customAttributes }),
+        ...(resolved && { on_create: resolved.values }),
       });
       // A story's epic link is recorded by its own link operation.
       baselines.set(key, entry.type === 'story' ? { ...want, epics: [] } : want);
@@ -461,7 +601,7 @@ export function buildPlan(backlog: Backlog, remote: RemoteState, state: Pick<Sta
       if (linked && backlogKey('story', linked) === undefined) handMadeChildren.push({ type: 'story', id, ref: linked.ref, subject: linked.subject, parent: epic.key });
     }
     for (const [s, story] of epic.stories.entries()) {
-      const { existing: remoteStory, differing } = reconcile({ type: 'story', item: story, epic: epic.key });
+      const { existing: remoteStory, differing } = reconcile({ type: 'story', item: story, epic: epic.key }, undefined, storyPath(e, s));
       // Only a story plan creates (no counterpart, not blocked) must be in the user story format.
       if (!remoteStory && !differing && story.format === 'legacy') legacyCreates.push({ key: story.key, path: storyPath(e, s) });
       if (!differing || differing.includes('epics')) operations.push({ action: 'link', type: 'story', key: story.key, epic: epic.key });
@@ -472,7 +612,7 @@ export function buildPlan(backlog: Backlog, remote: RemoteState, state: Pick<Sta
         if (!remote.epicStories.get(other.id)?.includes(remoteStory.id)) continue;
         staleLinks.push({ key: story.key, id: remoteStory.id, ref: remoteStory.ref, epic: otherKey, epicId: other.id, epicRef: other.ref });
       }
-      for (const task of story.tasks) reconcile({ type: 'task', item: task, story: story.key });
+      for (const [t, task] of story.tasks.entries()) reconcile({ type: 'task', item: task, story: story.key }, undefined, `${storyPath(e, s)}.tasks[${t}]`);
       for (const task of remoteStory ? remote.tasks : []) {
         if (task.userStory !== remoteStory!.id || backlogKey('task', task) !== undefined) continue;
         handMadeChildren.push({ type: 'task', id: task.id, ref: task.ref, subject: task.subject, parent: story.key });
@@ -495,6 +635,7 @@ export function buildPlan(backlog: Backlog, remote: RemoteState, state: Pick<Sta
 
   if (legacyCreates.length > 0) throw new LegacyStoryCreateError(legacyCreates);
   if (unknownIssueValues.length > 0) throw new UnknownIssueValueError(unknownIssueValues);
+  if (unresolvedOnCreate.length > 0) throw new OnCreateValueError(unresolvedOnCreate);
 
   if (unknownAttributes.length > 0) {
     throw new TaigaError(

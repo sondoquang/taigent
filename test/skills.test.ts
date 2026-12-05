@@ -206,7 +206,7 @@ async function readSkill(skill: string): Promise<{ frontmatter: SkillFrontmatter
  * `comment` and `due` edit one of the user's own tickets, named in the request itself, so their skill may run
  * implicitly. The `review` subcommands are listed one by one: setting a verdict is the reviewer's own decision.
  */
-const TAIGENT_COMMANDS = ['validate', 'preview', 'plan', 'apply', 'bootstrap', 'upload', 'tickets', 'status', 'comment', 'due', 'snapshot', 'adopt', 'pull', 'metrics', 'review approve', 'review request-changes', 'review comment', 'review resolve'];
+const TAIGENT_COMMANDS = ['validate', 'preview', 'plan', 'apply', 'bootstrap', 'upload', 'tickets', 'status', 'comment', 'due', 'projects', 'snapshot', 'adopt', 'pull', 'metrics', 'review approve', 'review request-changes', 'review comment', 'review resolve'];
 /** The review subcommands that set a verdict. */
 const VERDICT_COMMANDS = ['review approve', 'review request-changes'];
 const WRITING_COMMANDS = ['apply', 'bootstrap', 'upload'];
@@ -250,8 +250,8 @@ test('each taiga-* skill and prd-to-taiga pre-approve only the commands of their
     ],
     'taiga-plan-backlog': shellRules('validate', 'plan', 'preview', 'snapshot', 'adopt', 'pull', 'review resolve'),
     'taiga-review-backlog': shellRules('preview', 'validate', 'review approve', 'review request-changes', 'review comment'),
-    'taiga-apply-backlog': shellRules('validate', 'preview', 'plan', 'apply', 'pull'),
-    'taiga-create-user-story': shellRules('validate', 'snapshot', 'adopt', 'plan', 'apply'),
+    'taiga-apply-backlog': shellRules('validate', 'preview', 'plan', 'apply', 'pull', 'projects'),
+    'taiga-create-user-story': shellRules('validate', 'snapshot', 'adopt', 'plan', 'apply', 'projects'),
     'taiga-bootstrap-project': shellRules('validate', 'bootstrap'),
     'taiga-upload-docs': shellRules('validate', 'upload'),
     'taiga-my-tickets': shellRules('tickets'),

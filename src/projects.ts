@@ -1,5 +1,6 @@
 // The read-only `projects` command: the Taiga projects the user is a member of, whether the repository holds their
-// manifests (`<manifests root>/<slug>/`), and for one project the issue values a backlog issue may name.
+// manifests (`<manifests root>/<slug>/`), and for one project the issue values a backlog issue may name and the
+// values an `on_create` may name (statuses, members, estimation roles and points, custom attributes).
 
 import { stat } from 'node:fs/promises';
 import { join, relative } from 'node:path';
@@ -22,19 +23,28 @@ export interface ProjectsReport {
   projects: ProjectEntry[];
 }
 
-/** A user story status of a project: what `taigent status` accepts, and whether moving a ticket to it closes the ticket. */
-export interface StoryStatusEntry {
+/** A user story or task status of a project: what `taigent status` and `on_create` accept, and whether it closes the item. */
+export interface StatusEntry {
   name: string;
   isClosed: boolean;
 }
 
-/** `projects --project <slug>`: the project, the names of its issue values and its user story statuses, in Taiga's order. */
+/**
+ * `projects --project <slug>`: the project, the names of its issue values, its user story and task statuses, its
+ * members' usernames, the roles a story's points count for, its points scale (without `?`) and the names of its user
+ * story and task custom attributes, each in Taiga's order.
+ */
 export interface ProjectDetailReport {
   project: ProjectEntry;
   issueTypes: string[];
   severities: string[];
   priorities: string[];
-  storyStatuses: StoryStatusEntry[];
+  storyStatuses: StatusEntry[];
+  taskStatuses: StatusEntry[];
+  members: string[];
+  pointsRoles: string[];
+  points: { name: string; value: number }[];
+  customAttributes: { story: string[]; task: string[] };
 }
 
 async function isDirectory(path: string): Promise<boolean> {
@@ -57,22 +67,23 @@ export async function readProjects(client: TaigaClient, manifestsRoot: string): 
   };
 }
 
-/** One visible project with its issue values and user story statuses; exit 5 (TaigaError) when it is not visible. */
+/** One visible project with what a backlog issue and an `on_create` may name; exit 5 (TaigaError) when it is not visible. */
 export async function readProjectDetail(client: TaigaClient, slug: string, manifestsRoot: string): Promise<ProjectDetailReport> {
   const project = await client.getProjectBySlug(slug);
   const names = (field: IssueValueField) => client.listIssueValues(field, project.id).then((values) => values.map((value) => value.name));
-  const [issueTypes, severities, priorities, statuses] = await Promise.all([
-    names('type'),
-    names('severity'),
-    names('priority'),
-    client.listStatuses('story', project.id),
-  ]);
+  const [issueTypes, severities, priorities] = await Promise.all([names('type'), names('severity'), names('priority')]);
+  const statuses = (type: 'story' | 'task') => project.statuses[type].map(({ name, isClosed }) => ({ name, isClosed }));
   return {
     project: { id: project.id, slug: project.slug, name: project.name, admin: project.iAmAdmin, manifest: await isDirectory(join(manifestsRoot, project.slug)) },
     issueTypes,
     severities,
     priorities,
-    storyStatuses: statuses.map(({ name, isClosed }) => ({ name, isClosed })),
+    storyStatuses: statuses('story'),
+    taskStatuses: statuses('task'),
+    members: project.members.map((member) => member.username),
+    pointsRoles: project.roles.filter((role) => role.computable).map((role) => role.name),
+    points: project.points.flatMap(({ name, value }) => (value === null ? [] : [{ name, value }])),
+    customAttributes: { story: project.customAttributes.story.map((a) => a.name), task: project.customAttributes.task.map((a) => a.name) },
   };
 }
 
@@ -90,12 +101,19 @@ export function formatProjectsText(report: ProjectsReport, manifestsRoot: string
 
 export function formatProjectDetailText(report: ProjectDetailReport, manifestsRoot: string, cwd: string): string {
   const list = (names: string[]) => (names.length > 0 ? names.join(', ') : '(none)');
+  const statuses = (entries: StatusEntry[]) => list(entries.map((status) => (status.isClosed ? `${status.name} (closed)` : status.name)));
   return [
     `Project ${describeProject(report.project, manifestsRoot, cwd)}`,
     `Issue types: ${list(report.issueTypes)}`,
     `Severities: ${list(report.severities)}`,
     `Priorities: ${list(report.priorities)}`,
-    `User story statuses: ${list(report.storyStatuses.map((status) => (status.isClosed ? `${status.name} (closed)` : status.name)))}`,
+    `User story statuses: ${statuses(report.storyStatuses)}`,
+    `Task statuses: ${statuses(report.taskStatuses)}`,
+    `Members: ${list(report.members)}`,
+    `Roles with points: ${list(report.pointsRoles)}`,
+    `Points: ${list(report.points.map((point) => point.name))}`,
+    `User story custom attributes: ${list(report.customAttributes.story)}`,
+    `Task custom attributes: ${list(report.customAttributes.task)}`,
     '',
   ].join('\n');
 }

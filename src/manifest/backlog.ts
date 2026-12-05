@@ -22,7 +22,24 @@ interface ItemSpec {
   customAttributes: Record<string, AttributeValue>;
 }
 
-export type TaskSpec = ItemSpec;
+/**
+ * `on_create` of a story or task: the values of the people doing the work (status, assignees, estimate), written once,
+ * when apply creates the item, and never compared or written again (ADR 0008). Names are resolved by plan.
+ */
+export interface OnCreate {
+  /** A status name (any case) or slug of the project's user story (task) statuses. */
+  status?: string;
+  /** Usernames of project members, the first one the main assignee; a task has at most one. Empty: unassigned. */
+  assignees: string[];
+  /** Stories only: role name or slug → points value (one the project defines); empty for a task. */
+  points: Record<string, number>;
+  /** Attribute name → value, e.g. a task's `Estimate`. */
+  customAttributes: Record<string, AttributeValue>;
+}
+
+export interface TaskSpec extends ItemSpec {
+  onCreate?: OnCreate;
+}
 
 /** The Mike Cohn use case of a story: "As a … I want to … so that …". */
 export interface UseCase {
@@ -43,6 +60,7 @@ interface StoryCommon extends ItemSpec {
   /** Link or path to the spec the story comes from; empty when absent. */
   spec: string;
   tasks: TaskSpec[];
+  onCreate?: OnCreate;
 }
 
 /** User story format: a use case and Gherkin scenarios as acceptance criteria. */
@@ -81,14 +99,15 @@ type Kind = 'epic' | 'story' | 'task' | 'issue';
 const ITEM_FIELDS = ['key', 'ref', 'subject', 'description', 'tags', 'custom_attributes'];
 const KNOWN_FIELDS: Record<Kind, readonly string[]> = {
   epic: [...ITEM_FIELDS, 'stories'],
-  story: [...ITEM_FIELDS, 'acceptance_criteria', 'use_case', 'scenarios', 'spec', 'tasks'],
-  task: ITEM_FIELDS,
+  story: [...ITEM_FIELDS, 'acceptance_criteria', 'use_case', 'scenarios', 'spec', 'tasks', 'on_create'],
+  task: [...ITEM_FIELDS, 'on_create'],
   issue: [...ITEM_FIELDS, ...ISSUE_VALUE_FIELDS],
 };
 const USE_CASE_FIELDS = ['as_a', 'i_want_to', 'so_that'] as const;
 const SCENARIO_FIELDS = ['scenario', 'given', 'when', 'then'] as const;
 /** Stands in for an invalid or missing use case; the issue it comes with keeps the backlog from loading. */
 const NO_USE_CASE: UseCase = { asA: '', iWantTo: '', soThat: '' };
+const ON_CREATE_FIELDS = ['status', 'assignee', 'points', 'custom_attributes'];
 
 function isStringList(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((entry) => typeof entry === 'string' && entry !== '');
@@ -148,6 +167,18 @@ export function unknownIssueValuesError(file: string, values: readonly UnknownIs
       message: `issue ${key}: ${field} "${value}" is not defined on the project; ${field} values on Taiga: ${names.map((name) => `"${name}"`).join(', ') || 'none'}`,
     })),
   );
+}
+
+/** An `on_create` value of an item plan creates that the project does not define; `path` locates it in backlog.yaml. */
+export interface UnresolvedOnCreate {
+  key: string;
+  path: string;
+  message: string;
+}
+
+/** The `on-create-value` issues of backlog `file`. */
+export function unresolvedOnCreateError(file: string, values: readonly UnresolvedOnCreate[]): ManifestError {
+  return new ManifestError(values.map(({ path, message }) => ({ file, path, rule: 'on-create-value', message })));
 }
 
 /** Every key of the epic tree (epics, stories and tasks): the items attachments may name. */
@@ -270,6 +301,53 @@ export function checkBacklog(doc: unknown, path: string): Backlog {
     return scenarios;
   }
 
+  /**
+   * `on_create` of a story or task (`item.raw.on_create`), or undefined when absent. Names stay unresolved: plan
+   * checks them against the project (rule `on-create-value`).
+   */
+  function checkOnCreate(item: { spec: ItemSpec; raw: Record<string, unknown> }, at: string, kind: 'story' | 'task'): OnCreate | undefined {
+    const raw = item.raw.on_create;
+    if (raw === undefined) return undefined;
+    if (!isRecord(raw)) {
+      issue(at, 'type', 'must be a mapping with `status`, `assignee`, `points` and/or `custom_attributes`');
+      return undefined;
+    }
+    checkKnownFields(raw, at, kind === 'story' ? ON_CREATE_FIELDS : ON_CREATE_FIELDS.filter((field) => field !== 'points'), `${kind} on_create`);
+    const { status, assignee, points = {}, custom_attributes: customAttributes = {} } = raw;
+    const onCreate: OnCreate = { assignees: [], points: {}, customAttributes: {} };
+    if (status !== undefined) onCreate.status = checkText(status, `${at}.status`);
+    if (typeof assignee === 'string' && assignee.trim() !== '') onCreate.assignees = [assignee];
+    else if (kind === 'story' && isStringList(assignee) && assignee.length > 0) {
+      onCreate.assignees = assignee;
+      const seen = new Set<string>();
+      for (const name of assignee) {
+        if (seen.has(name.toLowerCase())) issue(`${at}.assignee`, 'on-create', `assignee "${name}" is listed twice`);
+        seen.add(name.toLowerCase());
+      }
+    } else if (assignee !== undefined) {
+      issue(`${at}.assignee`, 'type', kind === 'story' ? 'must be a username or a non-empty list of usernames' : 'must be a username (a task has one assignee)');
+    }
+    if (!isRecord(points)) issue(`${at}.points`, 'type', 'must be a mapping of role name to points value');
+    else {
+      for (const [role, value] of Object.entries(points)) {
+        if (role.trim() === '') issue(`${at}.points`, 'required', 'role names must not be empty');
+        if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) issue(`${at}.points.${role}`, 'type', 'must be a points value: a number, 0 or more');
+        else onCreate.points[role] = value;
+      }
+    }
+    if (!isRecord(customAttributes)) issue(`${at}.custom_attributes`, 'type', 'must be a mapping of attribute name to value');
+    else {
+      for (const [name, value] of Object.entries(customAttributes)) {
+        if (name.trim() === '') issue(`${at}.custom_attributes`, 'required', 'attribute names must not be empty');
+        else if (!['string', 'number', 'boolean'].includes(typeof value)) issue(`${at}.custom_attributes.${name}`, 'type', 'must be a string, number or boolean');
+        else if (Object.hasOwn(item.spec.customAttributes ?? {}, name)) {
+          issue(`${at}.custom_attributes.${name}`, 'on-create', `"${name}" is also under the item's custom_attributes; declare it in one place`);
+        } else onCreate.customAttributes[name] = value as AttributeValue;
+      }
+    }
+    return onCreate;
+  }
+
   const rawEpics = doc.epics ?? [];
   if (!Array.isArray(rawEpics)) {
     issue('epics', 'type', 'must be a list');
@@ -298,16 +376,20 @@ export function checkBacklog(doc: unknown, path: string): Backlog {
         issue(`${storyAt}.acceptance_criteria`, 'story-format', 'a story uses either `acceptance_criteria` or `use_case` + `scenarios`, not both');
       }
       if (typeof spec !== 'string') issue(`${storyAt}.spec`, 'type', 'must be a string');
+      const onCreate = checkOnCreate(story, `${storyAt}.on_create`, 'story');
       const tasks: TaskSpec[] = [];
       children(story.raw.tasks, `${storyAt}.tasks`).forEach((rawTask, t) => {
         const task = checkItem(rawTask, `${storyAt}.tasks[${t}]`, 'task');
-        if (task) tasks.push(task.spec);
+        if (task) {
+          const taskOnCreate = checkOnCreate(task, `${storyAt}.tasks[${t}].on_create`, 'task');
+          tasks.push(taskOnCreate ? { ...task.spec, onCreate: taskOnCreate } : task.spec);
+        }
       });
       const format: UserStoryFormat | LegacyFormat =
         hasUseCase || hasScenarios
           ? { format: 'user-story', useCase, scenarios }
           : { format: 'legacy', acceptanceCriteria: acceptanceCriteria as string[] };
-      stories.push({ ...story.spec, ...format, spec: spec as string, tasks });
+      stories.push({ ...story.spec, ...format, spec: spec as string, tasks, ...(onCreate && { onCreate }) });
     });
     epics.push({ ...epic.spec, stories });
   });

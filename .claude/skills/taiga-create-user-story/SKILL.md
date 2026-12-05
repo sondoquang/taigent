@@ -2,7 +2,7 @@
 name: taiga-create-user-story
 description: "Write one user story in the user story format (Mike Cohn + Gherkin) under an existing epic, adopting a hand-made epic when it fits best, then create it on Taiga after you confirm."
 disable-model-invocation: true
-allowed-tools: Bash(npx taigent validate *) Bash(npx taigent snapshot *) Bash(npx taigent adopt *) Bash(npx taigent plan *) Bash(npx taigent apply *) PowerShell(npx taigent validate *) PowerShell(npx taigent snapshot *) PowerShell(npx taigent adopt *) PowerShell(npx taigent plan *) PowerShell(npx taigent apply *)
+allowed-tools: Bash(npx taigent validate *) Bash(npx taigent snapshot *) Bash(npx taigent adopt *) Bash(npx taigent plan *) Bash(npx taigent apply *) Bash(npx taigent projects *) PowerShell(npx taigent validate *) PowerShell(npx taigent snapshot *) PowerShell(npx taigent adopt *) PowerShell(npx taigent plan *) PowerShell(npx taigent apply *) PowerShell(npx taigent projects *)
 ---
 
 # Taiga create user story
@@ -54,21 +54,25 @@ When no epic fits, do not create one: hand over to `taiga-plan-backlog` with the
 
 ## 6. Write it into the manifest
 
-Add the story at the end of the chosen epic's `stories`, with a new key `<EPIC>-<WORK>` (conventions §5) unique across the manifest. Leave every other line untouched. Run `npx taigent validate --project <slug>`; on exit 4 fix every listed problem and run it again. Done when it exits 0.
+Add the story at the end of the chosen epic's `stories`, with a new key `<EPIC>-<WORK>` (conventions §5) unique across the manifest. Leave every other line untouched.
+
+Then ask the story's **on-create values** (conventions §6.5), in one message, with the names from `npx taigent projects --project <slug> --json`: its **status** (always ask; propose the first status, `New`, or the closed status when the work is already done), its **assignee** (usernames from `members`; may stay empty) and its **estimate** (points per role from `pointsRoles` and `points`, e.g. `Back` for backend work; may stay empty, a developer estimates later). Values the user already gave in this conversation: propose them and ask only for confirmation. Write them into the story's `on_create`, leaving out what stays empty.
+
+Run `npx taigent validate --project <slug>`; on exit 4 fix every listed problem and run it again. Done when it exits 0 and the story's `on_create` holds at least its status.
 
 ## 7. Plan
 
-Run `npx taigent plan --project <slug> --json`. Ignore the `skip` operations: they are items already on Taiga and unchanged. The **expected operations** of a new story are: `create` of this story's key (`type: story`, `parent`: the chosen epic) and `link` of this story's key to that epic, plus, when step 5 adopted the epic, exactly one `adopt` of the epic's key (`type: epic`, `ref`: the chosen ref) whose `changes` hold only `tags` adding `src:<key>`. Hand-made stories under the epic, listed in `handMadeChildren`, are not operations; they stay as they are.
+Run `npx taigent plan --project <slug> --json`. Ignore the `skip` operations: they are items already on Taiga and unchanged. The **expected operations** of a new story are: `create` of this story's key (`type: story`, `parent`: the chosen epic, its `on_create` values as asked) and `link` of this story's key to that epic, plus, when step 5 adopted the epic, exactly one `adopt` of the epic's key (`type: epic`, `ref`: the chosen ref) whose `changes` hold only `tags` adding `src:<key>`. Hand-made stories under the epic, listed in `handMadeChildren`, are not operations; they stay as they are.
 
 - **Exit 0**: the story is already on Taiga. Say so, with its ref, and stop.
 - **Exit 6**: items are blocked; see step 1, and stop.
-- **Exit 4**: the manifest breaks a convention (for a story, often rule `story-format`). Fix the manifest and run plan again.
+- **Exit 4**: the manifest breaks a convention (for a story, often rule `story-format`; rule `on-create-value` names an on-create value the project lacks, its message lists the valid ones). Fix the manifest, with the user for an on-create value, and run plan again.
 - **Exit 3 with any other non-`skip` operation** (another create, an update, another link) **or without one of the expected operations**: list the non-`skip` operations, do not apply, hand over to `taiga-apply-backlog` (`/taiga-apply-backlog`, Codex `$taiga-apply-backlog`) to review the whole plan, and stop.
 - **Exit 3 whose non-`skip` operations are exactly the expected operations**: go to step 8.
 
 ## 8. Confirm and apply
 
-Show the story as Taiga will render it (§6.1 rendered layout: Use case, then Acceptance criteria), the adopted epic when there is one (`#<ref>` subject → key `<KEY>`, only its `src:` tag is added) and the plan lines, then ask once: "Create this story on Taiga project `<slug>`?" (with an adopted epic: "Adopt epic `#<ref>` and create this story under it on Taiga project `<slug>`?") and end your turn. Any reply other than an explicit yes ends the skill; the manifest edits stay for the user to keep or revert.
+Show the story as Taiga will render it (§6.1 rendered layout: Use case, then Acceptance criteria), its on-create values (status, assignee, estimate), the adopted epic when there is one (`#<ref>` subject → key `<KEY>`, only its `src:` tag is added) and the plan lines, then ask once: "Create this story on Taiga project `<slug>`?" (with an adopted epic: "Adopt epic `#<ref>` and create this story under it on Taiga project `<slug>`?") and end your turn. Any reply other than an explicit yes ends the skill; the manifest edits stay for the user to keep or revert.
 
 After the yes:
 

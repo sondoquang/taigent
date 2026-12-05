@@ -57,6 +57,8 @@ export interface FakeRole {
   project: number;
   name: string;
   slug: string;
+  /** Whether a story's points for this role count in its total; Product Owner and Stakeholder do not (taiga-back's templates). */
+  computable: boolean;
 }
 
 export interface FakeTemplate {
@@ -145,6 +147,15 @@ export interface FakeEpic {
 
 /** Points estimate: role id → points id ("dictionary of points" in the Taiga API docs). */
 export type FakePoints = Record<string, number>;
+
+/** One value of a project's points scale (`points` of the project detail): `?` has a null value. */
+export interface FakePointsValue {
+  id: number;
+  project: number;
+  name: string;
+  value: number | null;
+  order: number;
+}
 
 export interface FakeUserStory {
   id: number;
@@ -379,6 +390,7 @@ export interface FakeState {
   epicRelatedUserStories: FakeEpicRelatedUserStory[];
   storyStatuses: FakeStoryStatus[];
   taskStatuses: FakeTaskStatus[];
+  points: FakePointsValue[];
   comments: FakeComment[];
   /** Changes of items' histories, in the order they were added (seed them with `addHistory` and its helpers). */
   history: FakeHistoryEntry[];
@@ -533,9 +545,9 @@ const EPIC_FIELDS: Record<string, true> = {
 };
 
 // Create/edit payload fields documented for user stories and tasks (docs.taiga.io/api.html §18.2, §23.2), plus
-// Taiga 6's due date on stories.
+// Taiga 6's due date and assignees (`assigned_users`) on stories.
 const USER_STORY_FIELDS: Record<string, true> = {
-  assigned_to: true, backlog_order: true, blocked_note: true, client_requirement: true, description: true,
+  assigned_to: true, assigned_users: true, backlog_order: true, blocked_note: true, client_requirement: true, description: true,
   is_blocked: true, is_closed: true, kanban_order: true, milestone: true, points: true, project: true,
   sprint_order: true, status: true, subject: true, tags: true, team_requirement: true, watchers: true, comment: true,
   due_date: true,
@@ -701,6 +713,7 @@ export async function startFakeTaiga(): Promise<FakeTaiga> {
     epicRelatedUserStories: [],
     storyStatuses: [],
     taskStatuses: [],
+    points: [],
     comments: [],
     templates: [
       {
@@ -779,7 +792,17 @@ export async function startFakeTaiga(): Promise<FakeTaiga> {
   }
 
   function addRoles(project: FakeProject, roles: { name: string; slug: string }[]): void {
-    for (const role of roles) state.roles.push({ id: ++nextId, project: project.id, name: role.name, slug: role.slug });
+    for (const role of roles) {
+      state.roles.push({ id: ++nextId, project: project.id, name: role.name, slug: role.slug, computable: !['product-owner', 'stakeholder'].includes(role.slug) });
+    }
+  }
+
+  /** The points scale of the default templates (scrum and kanban alike), as taiga-back creates it with a project. */
+  function addTemplatePoints(project: FakeProject): void {
+    const scale: [name: string, value: number | null][] = [
+      ['?', null], ['0', 0], ['1/2', 0.5], ['1', 1], ['2', 2], ['3', 3], ['5', 5], ['8', 8], ['10', 10], ['13', 13], ['20', 20], ['40', 40],
+    ];
+    scale.forEach(([name, value], index) => state.points.push({ id: ++nextId, project: project.id, name, value, order: index + 1 }));
   }
 
   function findRole(projectId: number, nameOrSlug: string): FakeRole | undefined {
@@ -871,6 +894,7 @@ export async function startFakeTaiga(): Promise<FakeTaiga> {
     state.projects.push(project);
     addRoles(project, SCRUM_ROLES);
     addTemplateStatuses(project);
+    addTemplatePoints(project);
     for (const member of members) addMembership({ project: project.id, role: 'product-owner', user: member });
     return project;
   }
@@ -1103,7 +1127,10 @@ export async function startFakeTaiga(): Promise<FakeTaiga> {
       i_am_admin: project.members.includes(userId) && project.admins.includes(userId),
       ...project.modules,
       tags_colors: projectTagsColors(project),
-      roles: state.roles.filter((r) => r.project === project.id).map(({ id, name, slug }) => ({ id, name, slug, project: project.id })),
+      roles: state.roles.filter((r) => r.project === project.id).map(({ id, name, slug, computable }) => ({ id, name, slug, computable, project: project.id })),
+      points: state.points.filter((p) => p.project === project.id).sort((a, b) => a.order - b.order).map(({ id, name, value }) => ({ id, name, value })),
+      us_statuses: state.storyStatuses.filter((s) => s.project === project.id).sort((a, b) => a.order - b.order).map(({ id, name, slug, is_closed }) => ({ id, name, slug, is_closed })),
+      task_statuses: state.taskStatuses.filter((s) => s.project === project.id).sort((a, b) => a.order - b.order).map(({ id, name, slug, is_closed }) => ({ id, name, slug, is_closed })),
       members: project.members.map((id) => {
         const member = state.users.find((u) => u.id === id)!;
         const role = state.roles.find((r) => r.id === state.memberships.find((m) => m.project === project.id && m.user === id)?.role);
@@ -1183,6 +1210,7 @@ export async function startFakeTaiga(): Promise<FakeTaiga> {
     state.projects.push(project);
     addRoles(project, template!.roles);
     addTemplateStatuses(project);
+    addTemplatePoints(project);
     addMembership({ project: project.id, role: template!.roles[0]!.slug, user: userId });
     return { status: 201, body: projectJson(project, userId) };
   }
@@ -1867,9 +1895,16 @@ export async function startFakeTaiga(): Promise<FakeTaiga> {
           description: (data.description as string | undefined) ?? '',
           tags: tags ?? [],
         });
-        for (const field of ['status', 'assigned_to', 'milestone', 'points'] as const) {
+        for (const field of ['status', 'assigned_to', 'assigned_users', 'milestone', 'points'] as const) {
           if (data[field] !== undefined) (story as unknown as Json)[field] = data[field];
         }
+        // taiga-back names the status and closes the story by it, and sums the points of the computable roles.
+        const status = state.storyStatuses.find((s) => s.id === data.status && s.project === story.project);
+        if (status) Object.assign(story, { status_name: status.name, is_closed: status.is_closed, finish_date: status.is_closed ? new Date().toISOString() : null });
+        const values = Object.entries(story.points).flatMap(([role, point]) =>
+          state.roles.find((r) => r.id === Number(role))?.computable ? [state.points.find((p) => p.id === point)?.value ?? null] : [],
+        );
+        if (values.some((value) => value !== null)) story.total_points = values.reduce<number>((sum, value) => sum + (value ?? 0), 0);
         return { status: 201, body: itemJson(story) };
       }
     }
@@ -1899,6 +1934,8 @@ export async function startFakeTaiga(): Promise<FakeTaiga> {
         for (const field of ['status', 'assigned_to', 'milestone'] as const) {
           if (data[field] !== undefined) (task as unknown as Json)[field] = data[field];
         }
+        const status = state.taskStatuses.find((s) => s.id === data.status && s.project === task.project);
+        if (status) Object.assign(task, { status_name: status.name, is_closed: status.is_closed, finished_date: status.is_closed ? new Date().toISOString() : null });
         return { status: 201, body: itemJson(task) };
       }
     }
