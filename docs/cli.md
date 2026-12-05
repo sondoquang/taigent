@@ -1321,12 +1321,15 @@ uses the same clock); an invalid value is a usage error (exit 2) before Taiga is
 It reads `GET /users/me`, `GET /projects?member=<me>` (unless `--project`; for `--project-name` and the sprints), then
 every `GET /userstories?assigned_users=<me>` (open and closed, plus `project=<id>` with `--project`; pagination
 disabled, so no page is missed), then `GET /projects/<id>` for each project holding a ticket, to turn assignee ids into
-usernames and find its user story custom attribute "Spent Time". In a project holding a **Finished ticket**
-(`Ready for test` or `Done`) it reads `GET /userstory-statuses?project=<id>` and, for each finished ticket and each
-`Done` story that may be one, `GET /history/userstory/<id>`, the reads `metrics` makes, with the same status-name
-resolution (a status the history recorded is named as in the project's status list). Then, in a project that has
-"Spent Time", `GET /userstories/custom-attributes-values/<id>` for each ticket. Status names are matched exactly, as the
-default template names them (`docs/taiga/conventions.md` §7).
+usernames and find its user story and task custom attributes "Spent Time" and "Estimate". In a project holding a
+**Finished ticket** (`Ready for test` or `Done`) it reads `GET /userstory-statuses?project=<id>` and, for each finished
+ticket and each `Done` story that may be one, `GET /history/userstory/<id>`, the reads `metrics` makes, with the same
+status-name resolution (a status the history recorded is named as in the project's status list). Then, in a project
+that has a user story "Spent Time" or "Estimate", `GET /userstories/custom-attributes-values/<id>` for each ticket; and
+in a project that has a task "Spent Time" or "Estimate", for a ticket that lacks its own Spent Time or any estimate,
+`GET /tasks?project=<id>` (once per project) and `GET /tasks/custom-attributes-values/<id>` for each task of that
+story (once per task, shared with the sprint work). Status names are matched exactly, as the default template names
+them (`docs/taiga/conventions.md` §7).
 
 A `Done` story is a ticket when it moved to `Done` in the range (`closedAt`) or its finishing day is in the range: one
 tested and closed after the period still counts in the period it was finished. Its move to `Done` is the last status
@@ -1348,19 +1351,25 @@ finishing day on or before its due date is `On time`, after it `Late`; with a du
 status is `null` (unknown: it cannot be compared). A ticket not finished whose due date is before today is `Overdue`,
 today `Due today`, after today `On track`. Without a due date, any ticket is `No due date`.
 
-**Effort** (`GLOSSARY.md`) is in hours. The "Spent Time" attribute is found by name in each project (trimmed, any case),
-since its id differs from project to project. A ticket whose Spent Time holds a number has that effort, source
-`spent` (0 included); otherwise its `total_points` (the sum of every role's points, 1 point = 1 hour), source
-`points`, an estimate; with neither, `effort` and `effortSource` are null and the ticket is listed in
-`notes.missingEffort` (`ref`, project slug). A project without the attribute uses points only. Each ticket also gives
-the two inputs apart: `points` (its `total_points`, or null) and `spentTime` (the Spent Time number, or null when empty,
-not a number, or the project has no such attribute).
+**Effort** (`GLOSSARY.md`) is in hours. The custom attributes "Spent Time" and "Estimate" are found by name in each
+project (trimmed, any case), since their ids differ from project to project; a value counts when it holds a number.
+Each ticket gives:
+
+- `spentTime`, `spentSource`: the story's own Spent Time (`story`, 0 included), else the sum of the Spent Time of its
+  tasks that hold one (`tasks`), else null. The story's own value wins: its tasks' hours are the same work, never added.
+- `estimate`, `estimateSource`: its `total_points` (the sum of every role's points, 1 point = 1 hour; `points`), else
+  the story's own Estimate (`estimate`), else the sum of the Estimate of its tasks that hold one (`tasks`), else null.
+  So a project that estimates in a custom field, on stories or on tasks (SD-AQUA PURE), is read without points.
+- `effort`, `effortSource`: `spentTime` when known (source `spent`), else `estimate` (source `points` or `estimate`,
+  both estimates); with neither, null, and the ticket is listed in `notes.missingEffort` (`ref`, project slug).
+- `points`: its `total_points`, or null.
 
 ### Plan
 
-**Remaining work** (`remainingWork`, hours) is `max(0, points − spentTime)` (an empty Spent Time counts 0) for a ticket
-not finished (`Ready` or `In progress`) that has points; it is null for a finished ticket or one without points. The
-**Plan** (`plan`) lays the remaining work of the tickets not finished that have both a due date and points on
+**Remaining work** (`remainingWork`, hours) is `max(0, estimate − spentTime)` (an unknown Spent Time counts 0) for a
+ticket not finished (`Ready` or `In progress`) that has an estimate; it is null for a finished ticket or one without
+an estimate. The **Plan** (`plan`) lays the remaining work of the tickets not finished that have both a due date and an
+estimate on
 **Working days** (Monday to Friday, 8 hours, ending at 17:00; holidays are not modelled):
 
 - `plan.start` is today when now is before 17:00 local time on a working day, else the next working day (after 17:00,
@@ -1381,12 +1390,12 @@ not finished (`Ready` or `In progress`) that has points; it is null for a finish
   hours per working day, ignoring other tickets: a 10-point ticket due Friday 2026-11-20 must start on Thursday
   2026-11-19.
 
-A ticket out of the plan (finished, or without a due date or points) has `plannedFinishDay` and `latestStartDay`
+A ticket out of the plan (finished, or without a due date or an estimate) has `plannedFinishDay` and `latestStartDay`
 null, `atRisk` false and `sharingTickets` empty; one not finished without a due date still has its `remainingWork`.
 
 `warnings` holds lists of tickets (`ref`, project slug), each in the order of `tickets`: `overdue` (not finished, due
-date passed), `noDueDate` and `noPoints` (not finished, so out of the plan; a ticket can be in both), `lateStart` (in
-`Ready` while today is on or after its `latestStartDay`) and `atRisk`.
+date passed), `noDueDate` and `noEstimate` (not finished, so out of the plan; neither points nor an Estimate; a ticket
+can be in both), `lateStart` (in `Ready` while today is on or after its `latestStartDay`) and `atRisk`.
 
 `replan` has one entry per At risk ticket, in the same order as `warnings.atRisk`: `ref`, `project` (slug), `id`,
 `subject`, `dueDate` (current), `proposedDueDate` (its `plannedFinishDay`), `sharingTickets` and `comment`, a drafted
@@ -1438,8 +1447,9 @@ without a story is in the sprint its own sprint field names. Entries come by pro
 - `project` (`id`, `slug`, `name`), `id`, `name`, `start`, `finish` (YYYY-MM-DD) and `closed`.
 - `totals`: the whole sprint's `stories` and `storiesClosed` (Taiga's `is_closed`), `tasks` and `tasksClosed` (the tasks
   of its stories and those without a story).
-- `yourTasks`: the user's tasks in the sprint (`total`), `closed`, and `closedInPeriod` (Taiga's `finished_date` in the
-  range).
+- `yourTasks`: the user's tasks in the sprint (`total`), `closed`, `closedInPeriod` (Taiga's `finished_date` in the
+  range), and in hours, null when none of them holds one: `spentTime` and `estimate` (the sums of their "Spent Time"
+  and "Estimate") and `spentInPeriod` (the Spent Time of those closed in the period).
 - `stories`: the stories the user takes part in, by ref, each with `id`, `ref`, `subject`, `status`, `isClosed`,
   `assignees` (usernames, or the user id when it matches no project member), `yours` (assigned to the user: then it is
   also one of `tickets` when planned, moved to Done or finished in the period), `people` (its assignees, then its
@@ -1447,27 +1457,31 @@ without a story is in the sprint its own sprint field names. Entries come by pro
 - `tasksWithoutStory`: the user's tasks in the sprint that belong to no story, by ref.
 
 A task gives `id`, `ref`, `subject`, `status`, `isClosed`, `assignee` (username, user id, or null when unassigned),
-`yours`, `closedAt` (its `finished_date`, null while open) and `closedInPeriod`. Each ticket's `sprint` is its sprint's
+`yours`, `closedAt` (its `finished_date`, null while open), `closedInPeriod`, and its `spentTime` and `estimate` (its
+task attributes "Spent Time" and "Estimate" in hours, null when empty or the project has none; read with
+`GET /tasks/custom-attributes-values/<id>` only in a project that has either). Each ticket's `sprint` is its sprint's
 id (null in none), so a ticket of a listed sprint can be shown in it. `notify` reads no sprint work.
 
 ### Text and JSON
 
 Missing or invalid days, or `--from` after `--to`, are a usage error (exit 2) before Taiga is contacted. The text form
-gives a line of totals (tickets, today, total effort with the number of tickets per source), one line of counts by
+gives a line of totals (tickets, today, total effort with the number of tickets per source: Spent Time, points, Estimate), one line of counts by
 progress group, one of tickets not finished by due status and one of finished tickets by due status (with
 `without a finishing day N` when some have none); then the plan, `Plan from 2026-11-19, 8h per working day:` with
 one line per day (`2026-11-19 Thu  8h: alpha#3 4h, beta#1 4h`), or `Plan from <day>: no remaining work to plan`; then
 each project with one line per ticket (ref, progress group, due status, due date, `finished <local time>` or
 `not finished`, effort, for a ticket with remaining work `remaining 5h, start by <day>, planned finish <day>` with
-` (at risk)` when At risk, as far as it has them, then subject); an effort from points reads
-`5h (estimated from points)`, a missing one `no effort`. Then `Warnings:` with one line per non-empty list
-(`Overdue`, `No due date`, `No points`, `Late start`, `At risk`, the last naming each ticket's sharing tickets as
+` (at risk)` when At risk, as far as it has them, then subject); hours spent on its tasks read `4.5h (from tasks)`, an
+estimated effort `5h (estimated from points)`, `6h (estimated from Estimate)` or `6h (estimated from tasks' Estimate)`,
+a missing one `no effort`. Then `Warnings:` with one line per non-empty list
+(`Overdue`, `No due date`, `No estimate`, `Late start`, `At risk`, the last naming each ticket's sharing tickets as
 `alpha#2 (shares its days with beta#1, alpha#3)`), and `Re-plan, written to Taiga only once approved:` with one line
 per entry (`alpha#2 due 2026-11-20 -> 2026-11-23: <comment>`); each section is left out when empty. Before the
 warnings, `Sprints:` gives one line per sprint (`alpha Sprint 3, 2026-11-09 to 2026-11-20: stories 0/3 closed, tasks
-2/5 closed; your tasks 1/2 closed, 1 in the period`, with ` (closed)` after the days of a closed one), then each story
+2/5 closed; your tasks 1/2 closed, 1 in the period`, with ` (closed)` after the days of a closed one, and
+`; spent 66h, estimate 66h, spent 11h on those closed in the period` as far as they are known), then each story
 (`#12  In progress  other, son.do  <subject>`, its people) with one line per task (`#13  Closed  son.do (you)  closed
-2026-11-18 10:00  <subject>`; `unassigned` for none), then `No story:` and the user's tasks without a story. With
+2026-11-18 10:00  spent 3h, estimate 4h  <subject>`; `unassigned` for none; hours as far as known), then `No story:` and the user's tasks without a story. With
 `--project-name`, the totals line reads `in projects named *<text>*`.
 `tickets --json` prints a `TicketsReport`:
 
@@ -1484,12 +1498,13 @@ warnings, `Sprints:` gives one line per sprint (`alpha Sprint 3, 2026-11-09 to 2
       "isFinished": true, "project": { "id": 11, "slug": "vigo-medical-hub", "name": "Vigo - Medical Hub" }, "sprint": null,
       "assignees": ["son.do", "an.tran"], "dueDate": "2026-11-18", "closedAt": null,
       "finishedAt": "2026-11-18T09:12:40.118Z", "dueStatus": "Late", "effort": 8, "effortSource": "spent",
-      "points": 5, "spentTime": 8, "remainingWork": null, "latestStartDay": null, "plannedFinishDay": null,
-      "atRisk": false, "sharingTickets": [] },
+      "points": 5, "spentTime": 8, "spentSource": "story", "estimate": 5, "estimateSource": "points",
+      "remainingWork": null, "latestStartDay": null, "plannedFinishDay": null, "atRisk": false, "sharingTickets": [] },
     { "id": 290, "ref": 2, "subject": "Export", "status": "Ready", "progress": "Ready", "isFinished": false,
       "project": { "id": 11, "slug": "vigo-medical-hub", "name": "Vigo - Medical Hub" }, "sprint": 21, "assignees": ["son.do"],
       "dueDate": "2026-11-20", "closedAt": null, "finishedAt": null, "dueStatus": "On track", "effort": 5,
-      "effortSource": "points", "points": 5, "spentTime": null, "remainingWork": 5, "latestStartDay": "2026-11-20",
+      "effortSource": "points", "points": 5, "spentTime": null, "spentSource": null, "estimate": 5, "estimateSource": "points",
+      "remainingWork": 5, "latestStartDay": "2026-11-20",
       "plannedFinishDay": "2026-11-23", "atRisk": true,
       "sharingTickets": [{ "ref": 1, "project": "vigo-auth" }, { "ref": 3, "project": "vigo-medical-hub" }] }
   ],
@@ -1502,7 +1517,7 @@ warnings, `Sprints:` gives one line per sprint (`alpha Sprint 3, 2026-11-09 to 2
     "byProgress": { "Ready": 4, "In progress": 2, "Ready for test": 3, "Done": 3 },
     "finished": { "total": 6, "byDueStatus": { "On time": 4, "Late": 1, "No due date": 0 }, "withoutFinishingDay": 1 },
     "notFinished": { "total": 6, "byDueStatus": { "Overdue": 1, "Due today": 1, "On track": 2, "No due date": 2 } },
-    "effort": { "hours": 52, "spent": { "hours": 30, "tickets": 5 }, "points": { "hours": 22, "tickets": 5 } },
+    "effort": { "hours": 52, "spent": { "hours": 30, "tickets": 5 }, "points": { "hours": 22, "tickets": 5 }, "estimate": { "hours": 0, "tickets": 0 } },
     "projects": [{ "slug": "vigo-medical-hub", "name": "Vigo - Medical Hub", "tickets": 8 }]
   },
   "plan": {
@@ -1517,15 +1532,15 @@ warnings, `Sprints:` gives one line per sprint (`alpha Sprint 3, 2026-11-09 to 2
     { "project": { "id": 11, "slug": "vigo-medical-hub", "name": "Vigo - Medical Hub" }, "id": 21, "name": "Sprint 2",
       "start": "2026-11-16", "finish": "2026-11-27", "closed": false,
       "totals": { "stories": 6, "storiesClosed": 1, "tasks": 14, "tasksClosed": 5 },
-      "yourTasks": { "total": 4, "closed": 2, "closedInPeriod": 1 },
+      "yourTasks": { "total": 4, "closed": 2, "closedInPeriod": 1, "spentTime": 9, "estimate": 12, "spentInPeriod": 3 },
       "stories": [
         { "id": 290, "ref": 2, "subject": "Export", "status": "Ready", "isClosed": false, "assignees": ["son.do"],
           "yours": true, "people": ["son.do", "an.tran"],
           "tasks": [
             { "id": 301, "ref": 5, "subject": "Export API", "status": "Closed", "isClosed": true, "assignee": "son.do",
-              "yours": true, "closedAt": "2026-11-18T04:00:00.000Z", "closedInPeriod": true },
+              "yours": true, "closedAt": "2026-11-18T04:00:00.000Z", "closedInPeriod": true, "spentTime": 3, "estimate": 4 },
             { "id": 302, "ref": 6, "subject": "Export screen", "status": "In progress", "isClosed": false,
-              "assignee": "an.tran", "yours": false, "closedAt": null, "closedInPeriod": false }
+              "assignee": "an.tran", "yours": false, "closedAt": null, "closedInPeriod": false, "spentTime": null, "estimate": 2 }
           ] }
       ],
       "tasksWithoutStory": [] }
@@ -1533,7 +1548,7 @@ warnings, `Sprints:` gives one line per sprint (`alpha Sprint 3, 2026-11-09 to 2
   "warnings": {
     "overdue": [{ "ref": 7, "project": "vigo-medical-hub" }],
     "noDueDate": [{ "ref": 12, "project": "internal-taigent" }],
-    "noPoints": [{ "ref": 12, "project": "internal-taigent" }],
+    "noEstimate": [{ "ref": 12, "project": "internal-taigent" }],
     "lateStart": [{ "ref": 1, "project": "vigo-auth" }],
     "atRisk": [{ "ref": 2, "project": "vigo-medical-hub" }, { "ref": 7, "project": "vigo-medical-hub" }]
   },
@@ -1569,17 +1584,18 @@ period (a `Ready for test` ticket finished earlier, or a `Done` one tested befor
 `summary` totals `tickets`: their number; their number per progress group (`byProgress`); finished ones by due status
 (`On time`, `Late`, `No due date`) plus `withoutFinishingDay`, the finished ones with a due date but no finishing day
 and so no due status; ones not finished by due status (`Overdue`, `Due today`, `On track`, `No due date`); the total
-effort in hours, and the hours and number of tickets of each source (`spent`, `points`); and the number of tickets per
+effort in hours, and the hours and number of tickets of each source (`spent`, `points`, `estimate`); and the number of tickets per
 project, most first, then by slug. Hours are rounded to hundredths.
 
 `notes.bulkCloses` lists, by the instant each moved to `Done` (`closedAt`), every run of 3 or more tickets each closed
 at most 60 seconds after the previous one (`count`, the `first` and `last` closing instants, and `tickets` as `ref` and
 project slug, like `missingEffort`): a closing day in such a run may be later than when the work was actually done. A
-gap over 60 seconds starts a new run; a run of 2 is not listed. `notes.missingEffort` lists the tickets with no effort.
+gap over 60 seconds starts a new run; a run of 2 is not listed. `notes.missingEffort` lists the tickets with neither
+Spent Time nor an estimate.
 
 ## Status and comment
 
-`taigent status --project <slug> <ref> <status> [--json]` moves the user's ticket `#<ref>` of one project to a
+`taigent status --project <slug> <ref> <status> [--spent <hours>] [--tested] [--json]` moves the user's ticket `#<ref>` of one project to a
 status; `taigent comment --project <slug> <ref> <text> [--json]` adds a comment to it. Both write at once, without
 `--yes`: they touch one **ticket** (`GLOSSARY.md`) of the user, named on the command line, which is the request
 itself (the skill `taiga-update-ticket` runs them from a chat message). The ref is `84` or `#84`. The words after it
@@ -1598,10 +1614,24 @@ story's history. A story changed on Taiga since it was read is a `conflict` (exi
 Moving a ticket to a closed status (`Done`, `Archived`) closes it: Taiga records its closing time, which
 [Tickets](#tickets) reports (3 or more closed within a minute show as a bulk close).
 
-Text output: `#84 Login form (vigo-auth): In progress → Done`, `#84 Login form (vigo-auth) is already Done: nothing
+Moving a ticket into `Ready for test` or `Done` (template names, any case) finishes the developer's part, so it needs
+the hours spent: the story's custom attribute "Spent Time" (found by name, trimmed, any case) must hold a number on
+Taiga already, or come with `--spent <hours>` (a number above 0, e.g. `3` or `1.5`). `--spent` is written first, with
+`PATCH /userstories/custom-attributes-values/<id>` (`{ attributes_values, version }`, the story's other values kept),
+then the status; it also works with any other status, and writes nothing when the story already holds that number.
+Moving a ticket into `Done` also needs `--tested`: the user confirms it was tested and passed (`taiga-update-ticket`
+asks first). Without them it is exit 2 and nothing is written: `#84 has no Spent Time: moving it to Ready for test
+needs the hours you spent, e.g. taigent status --project vigo-auth 84 --spent 3 Ready for test`, or
+`moving #84 to Done needs --tested: confirm that it was tested and passed`. A project without a story "Spent Time"
+attribute needs no hours, but `--spent` there is exit 2. `--spent` and `--tested` on another command, or a `--spent`
+that is not a number above 0, are a usage error (exit 2) before Taiga is contacted.
+
+Text output: `#84 Login form (vigo-auth): In progress → Ready for test, Spent Time none → 3h` (`, Spent Time …` only
+with `--spent`; `, Spent Time already 3h` when it held it), `#84 Login form (vigo-auth) is already Done: nothing
 changed`, or `Commented on #84 Login form (vigo-auth)`. `status --json` prints
-`{ "ticket": { "id", "ref", "subject", "project": { "id", "slug", "name" } }, "from", "to", "isClosed", "changed" }`
-(`isClosed`: whether `to` is a closed status); `comment --json` prints `{ "ticket", "comment" }`.
+`{ "ticket": { "id", "ref", "subject", "project": { "id", "slug", "name" } }, "from", "to", "isClosed", "changed", "spentTime" }`
+(`isClosed`: whether `to` is a closed status; `spentTime`: `{ "from", "to", "changed" }` with `--spent`, else null);
+`comment --json` prints `{ "ticket", "comment" }`.
 
 ## Due
 
@@ -1634,9 +1664,9 @@ text, split at line breaks into messages of at most 4096 characters). Meant for 
 
 | Kind | Days read | Message |
 |---|---|---|
-| `week` | Monday to Sunday of today | The counts by progress group, the whole **plan** day by day (hours and tickets), then every warning: Overdue, no due date, no points, **Late start**, and **At risk** (planned finish day and the tickets sharing its days) |
+| `week` | Monday to Sunday of today | The counts by progress group, the whole **plan** day by day (hours and tickets), then every warning: Overdue, no due date, no estimate (neither points nor Estimate), **Late start**, and **At risk** (planned finish day and the tickets sharing its days) |
 | `day` | today | The plan's entries of today (hours per ticket), the tickets whose latest start day is today, the **Due today** and the **Overdue** ones |
-| `eod` | today | The **end-of-day reminder**: unfinished planned tickets due today or earlier, the **re-plan** entries among them, and the hint: reply "đóng hết"/"đóng #<số>" to move them to `Ready for test`, or "duyệt re-plan" to approve the re-plan (`taiga-update-ticket`); nothing is sent when there are none |
+| `eod` | today | The **end-of-day reminder**: unfinished planned tickets due today or earlier, the **re-plan** entries among them, and the hint: reply "đóng hết"/"đóng #<số>" with the hours spent to move them to `Ready for test`, or "duyệt re-plan" to approve the re-plan (`taiga-update-ticket`); nothing is sent when there are none |
 
 All three come from the same `TicketsReport` as [`tickets`](#tickets), at `TAIGENT_NOW` when set. `week` and `day` plan
 from now; `eod` plans from the next working day, as after 17:00 (`tickets --eod`): sent near the end of the day, it
@@ -2020,7 +2050,7 @@ skill checks all of it and names each fix.
 | Days | `src/days.ts` | calendar days in local time: `parseDay`, `localDay`, `localMinute`, `addDays`, `daysBetween`, `mondayOf`, shared by `tickets`, `notify`, the manifests and `metrics` |
 | Concurrency | `src/taiga/concurrency.ts` | `mapLimited(items, limit, read)` and `TAIGA_CONCURRENCY` (8): one read of Taiga per sprint, epic or item, a few at a time, none started after one fails (`report`, `metrics`) |
 | Sprints | `src/sprint.ts` | `readSprints`/`formatSprintListText` (`sprint list`), `planSprintCreate`/`executeSprintCreate` (`POST /milestones`, idempotent by name and days), `planSprintAdd`/`executeSprintAdd` (story `milestone` via `editStory`, OCC), `SprintError` (exit 2) |
-| Ticket edits | `src/ticket.ts` | `setTicketStatus`, `commentTicket`, `setTicketDueDate` (the user's own story by ref, OCC), `parseRef`, `TicketError` (exit 2) |
+| Ticket edits | `src/ticket.ts` | `setTicketStatus` (Ready for test and Done need the story's Spent Time, written first from `spent`; Done needs `tested`), `commentTicket`, `setTicketDueDate` (the user's own story by ref, OCC), `parseRef`, `TicketError` (exit 2) |
 | Notify | `src/notify.ts` | `notifyRange`, `notifyMessage(kind, report)`, `resolveTelegram(env)` (token and chat, from the environment or the Telegram plugin's state directory), `sendTelegram`, `NotifyConfigError` (exit 2), `TelegramError` (exit 5) |
 
 Every plan/execute command has the same three steps: a reader (`read*Remote`, all I/O), a pure planner, an executor.

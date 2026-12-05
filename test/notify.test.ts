@@ -105,7 +105,7 @@ test('notify eod sends your unfinished planned tickets due by today with their r
     `• #${o} overdue: 18/11 → 20/11 — Dời hạn từ 18/11/2026 sang 20/11/2026: đã quá hạn, còn 2h việc, ${how}. Trùng ngày với #${d}, #${s}.`,
     `• #${d} due today: 19/11 → 20/11 — Dời hạn từ 19/11/2026 sang 20/11/2026: còn 3h việc, ${how}. Trùng ngày với #${o}, #${s}.`,
   ].join('\n'));
-  assert.equal(hint, 'Xong rồi thì nhắn "đóng hết" hoặc "đóng #<số>" để chuyển sang Ready for test (chờ QA/QC); đồng ý dời hạn thì nhắn "duyệt re-plan".');
+  assert.equal(hint, 'Xong rồi thì nhắn "đóng hết" hoặc "đóng #<số>" kèm số giờ đã làm (Spent Time) để chuyển sang Ready for test (chờ QA/QC); đồng ý dời hạn thì nhắn "duyệt re-plan".');
   assert.ok(!`${result.stdout}${result.stderr}`.includes(TOKEN));
 });
 
@@ -141,7 +141,7 @@ test('notify week --dry-run prints the whole plan and every warning without any 
     `Kế hoạch (từ 19/11):\n• T5 19/11 — 8h: #${o} (2h), #${d} (3h), #${s} (3h)\n• T6 20/11 — 7h: #${s} (7h)`,
     `Quá hạn (1):\n• #${o} overdue — Ready · Overdue · hạn 18/11 (alpha)`,
     `Chưa có hạn (1):\n• #${n} no due date — In progress · No due date · chưa có hạn (alpha)`,
-    `Chưa có point (1):\n• #${p} no points — Ready · On track · hạn 31/12 (alpha)`,
+    `Chưa có point hay Estimate (1):\n• #${p} no points — Ready · On track · hạn 31/12 (alpha)`,
     `Đã tới ngày phải bắt đầu mà còn Ready (2):\n• #${o} overdue — Ready · Overdue · hạn 18/11 (alpha) · bắt đầu muộn nhất 18/11\n• #${s} start today — Ready · On track · hạn 20/11 (alpha) · bắt đầu muộn nhất 19/11`,
     `Có nguy cơ trễ hạn (1):\n• #${o} overdue — Ready · Overdue · hạn 18/11 (alpha) · dự kiến xong 19/11, chung ngày với #${d}, #${s}`,
   ]);

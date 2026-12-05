@@ -25,9 +25,12 @@ interface TicketJson {
   finishedAt: string | null;
   dueStatus: string | null;
   effort: number | null;
-  effortSource: 'spent' | 'points' | null;
+  effortSource: 'spent' | 'points' | 'estimate' | null;
   points: number | null;
   spentTime: number | null;
+  spentSource: 'story' | 'tasks' | null;
+  estimate: number | null;
+  estimateSource: 'points' | 'estimate' | 'tasks' | null;
   remainingWork: number | null;
   latestStartDay: string | null;
   plannedFinishDay: string | null;
@@ -57,12 +60,12 @@ interface TicketsJson {
     byProgress: Record<string, number>;
     finished: { total: number; byDueStatus: Record<string, number>; withoutFinishingDay: number };
     notFinished: { total: number; byDueStatus: Record<string, number> };
-    effort: { hours: number; spent: { hours: number; tickets: number }; points: { hours: number; tickets: number } };
+    effort: { hours: number; spent: { hours: number; tickets: number }; points: { hours: number; tickets: number }; estimate: { hours: number; tickets: number } };
     projects: { slug: string; name: string; tickets: number }[];
   };
   plan: { start: string; days: { date: string; hours: number; entries: (TicketIdJson & { hours: number })[] }[] };
   sprints: SprintJson[];
-  warnings: Record<'overdue' | 'noDueDate' | 'noPoints' | 'lateStart' | 'atRisk', TicketIdJson[]>;
+  warnings: Record<'overdue' | 'noDueDate' | 'noEstimate' | 'lateStart' | 'atRisk', TicketIdJson[]>;
   replan: (TicketIdJson & { id: number; subject: string; dueDate: string; proposedDueDate: string; sharingTickets: TicketIdJson[]; comment: string })[];
   notes: {
     bulkCloses: { count: number; first: string; last: string; tickets: TicketIdJson[] }[];
@@ -80,6 +83,8 @@ interface SprintTaskJson {
   yours: boolean;
   closedAt: string | null;
   closedInPeriod: boolean;
+  spentTime: number | null;
+  estimate: number | null;
 }
 
 interface SprintJson {
@@ -90,7 +95,7 @@ interface SprintJson {
   finish: string;
   closed: boolean;
   totals: { stories: number; storiesClosed: number; tasks: number; tasksClosed: number };
-  yourTasks: { total: number; closed: number; closedInPeriod: number };
+  yourTasks: { total: number; closed: number; closedInPeriod: number; spentTime: number | null; estimate: number | null; spentInPeriod: number | null };
   stories: { id: number; ref: number; subject: string; status: string; isClosed: boolean; assignees: (string | number)[]; yours: boolean; people: (string | number)[]; tasks: SprintTaskJson[] }[];
   tasksWithoutStory: SprintTaskJson[];
 }
@@ -181,6 +186,9 @@ test("tickets lists your planned tickets and those done in the period, by progre
     effortSource: 'points',
     points: 3,
     spentTime: null,
+    spentSource: null,
+    estimate: 3,
+    estimateSource: 'points',
     remainingWork: 3,
     latestStartDay: '2026-11-19',
     plannedFinishDay: '2026-11-19',
@@ -305,7 +313,7 @@ test('tickets totals the period: tickets finished per finishing day, the summary
     byProgress: { Ready: 3, 'In progress': 2, 'Ready for test': 1, Done: 3 },
     finished: { total: 4, byDueStatus: { 'On time': 2, Late: 1, 'No due date': 1 }, withoutFinishingDay: 0 },
     notFinished: { total: 5, byDueStatus: { Overdue: 1, 'Due today': 1, 'On track': 2, 'No due date': 1 } },
-    effort: { hours: 19, spent: { hours: 0, tickets: 0 }, points: { hours: 19, tickets: 5 } },
+    effort: { hours: 19, spent: { hours: 0, tickets: 0 }, points: { hours: 19, tickets: 5 }, estimate: { hours: 0, tickets: 0 } },
     projects: [
       { slug: 'alpha', name: 'Alpha', tickets: 6 },
       { slug: 'beta', name: 'Beta', tickets: 3 },
@@ -320,7 +328,7 @@ test('tickets totals the period: tickets finished per finishing day, the summary
   assert.equal(text.code, 0, text.stderr);
   const lines = text.stdout.trimEnd().split('\n');
   assert.deepEqual(lines.slice(0, 4), [
-    'Tickets 2026-11-16 to 2026-11-22, assigned to taigent-bot, today 2026-11-19: 9, effort 19h (Spent Time 0 tickets, points 5 tickets)',
+    'Tickets 2026-11-16 to 2026-11-22, assigned to taigent-bot, today 2026-11-19: 9, effort 19h (Spent Time 0 tickets, points 5 tickets, Estimate 0 tickets)',
     'Progress: Ready 3, In progress 2, Ready for test 1, Done 3',
     'Not finished 5: Overdue 1, Due today 1, On track 2, No due date 1',
     'Finished 4: On time 2, Late 1, No due date 1',
@@ -461,6 +469,8 @@ test('tickets reports the sprints of the period you take part in: your stories a
     yours,
     closedAt,
     closedInPeriod: closedAt !== null,
+    spentTime: null,
+    estimate: null,
   });
   assert.deepEqual(report.sprints, [
     {
@@ -471,7 +481,7 @@ test('tickets reports the sprints of the period you take part in: your stories a
       finish: '2026-11-20',
       closed: false,
       totals: { stories: 3, storiesClosed: 0, tasks: 5, tasksClosed: 2 },
-      yourTasks: { total: 2, closed: 1, closedInPeriod: 1 },
+      yourTasks: { total: 2, closed: 1, closedInPeriod: 1, spentTime: null, estimate: null, spentInPeriod: null },
       stories: [
         {
           id: shared.id,
@@ -571,6 +581,77 @@ test('tickets gives each ticket its effort: Spent Time found by name per project
   assert.match(line('spent'), /  3\.5h  /);
   assert.match(line('spent empty'), /  5h \(estimated from points\)  /);
   assert.match(line('missing'), /  no effort  /);
+});
+
+test("tickets reads Spent Time and Estimate from custom fields: the story's own, else the sum of its tasks', and each task's in the sprints", async (t) => {
+  const h = await startHarness(t);
+  const me = h.fake.user.id;
+  const other = h.fake.addUser({ username: 'other' }).id;
+  const alpha = h.fake.addProject({ slug: 'alpha', name: 'Alpha', members: [me, other] });
+  const storySpent = h.fake.addCustomAttribute({ itemType: 'userstory', project: alpha.id, name: 'Spent Time', type: 'number' });
+  const storyEstimate = h.fake.addCustomAttribute({ itemType: 'userstory', project: alpha.id, name: 'Estimate', type: 'number' });
+  const taskSpent = h.fake.addCustomAttribute({ itemType: 'task', project: alpha.id, name: 'Spent Time', type: 'number' });
+  const taskEstimate = h.fake.addCustomAttribute({ itemType: 'task', project: alpha.id, name: ' estimate ', type: 'number' });
+  const sprint = h.fake.addMilestone({ project: alpha.id, name: 'Sprint 1', estimated_start: '2026-11-16', estimated_finish: '2026-11-27' });
+  const story = (subject: string, fields: StoryFields, values?: Record<string, unknown>) => {
+    const created = addStory(h.fake, alpha.id, subject, { status_name: 'In progress', due_date: '2026-11-20', ...fields });
+    if (values) h.fake.editAttributeValues('userstory', created.id, values);
+    return created;
+  };
+  const task = (parent: FakeUserStory, assignedTo: number, values: Record<string, unknown>, closedAt?: string) => {
+    const created = Object.assign(h.fake.addTask({ project: alpha.id, subject: `task of ${parent.subject}`, user_story: parent.id }), {
+      milestone: parent.milestone ?? null,
+      assigned_to: assignedTo,
+      is_closed: closedAt !== undefined,
+      finished_date: closedAt ?? null,
+    });
+    h.fake.editAttributeValues('task', created.id, values);
+    return created;
+  };
+  const ownEstimate = story('own estimate', {}, { [storySpent.id]: 2, [storyEstimate.id]: 6 });
+  const pointsFirst = story('points first', { total_points: 3 }, { [storyEstimate.id]: 9 });
+  const fromTasks = Object.assign(story('from tasks', {}), { milestone: sprint.id });
+  const myTask = task(fromTasks, me, { [taskSpent.id]: 3, [taskEstimate.id]: 4 }, '2026-11-18T03:00:00Z');
+  const theirTask = task(fromTasks, other, { [taskSpent.id]: 1.5, [taskEstimate.id]: 2 });
+  const estimateOnly = story('estimate only', {});
+  task(estimateOnly, me, { [taskEstimate.id]: 5 });
+  // The story's own Spent Time wins: its task's Spent Time is the same work, never added to it.
+  const ownSpent = story('own spent', {}, { [storySpent.id]: 8 });
+  task(ownSpent, me, { [taskSpent.id]: 8, [taskEstimate.id]: 8 });
+
+  const result = await h.taigent(['tickets', ...RANGE, '--json'], { env: ENV });
+
+  assert.equal(result.code, 0, result.stderr);
+  const report = result.json<TicketsJson>();
+  const work = (created: FakeUserStory) => {
+    const { effort, effortSource, spentTime, spentSource, estimate, estimateSource, remainingWork } = report.tickets.find((ticket) => ticket.id === created.id)!;
+    return { effort, effortSource, spentTime, spentSource, estimate, estimateSource, remainingWork };
+  };
+  assert.deepEqual(work(ownEstimate), { effort: 2, effortSource: 'spent', spentTime: 2, spentSource: 'story', estimate: 6, estimateSource: 'estimate', remainingWork: 4 });
+  assert.deepEqual(work(pointsFirst), { effort: 3, effortSource: 'points', spentTime: null, spentSource: null, estimate: 3, estimateSource: 'points', remainingWork: 3 });
+  assert.deepEqual(work(fromTasks), { effort: 4.5, effortSource: 'spent', spentTime: 4.5, spentSource: 'tasks', estimate: 6, estimateSource: 'tasks', remainingWork: 1.5 });
+  assert.deepEqual(work(estimateOnly), { effort: 5, effortSource: 'estimate', spentTime: null, spentSource: null, estimate: 5, estimateSource: 'tasks', remainingWork: 5 });
+  assert.deepEqual(work(ownSpent), { effort: 8, effortSource: 'spent', spentTime: 8, spentSource: 'story', estimate: 8, estimateSource: 'tasks', remainingWork: 0 });
+  assert.deepEqual(report.summary.effort, { hours: 22.5, spent: { hours: 14.5, tickets: 3 }, points: { hours: 3, tickets: 1 }, estimate: { hours: 5, tickets: 1 } });
+  assert.deepEqual(report.warnings.noEstimate, []);
+  const [sprintWork] = report.sprints;
+  assert.deepEqual(sprintWork!.yourTasks, { total: 1, closed: 1, closedInPeriod: 1, spentTime: 3, estimate: 4, spentInPeriod: 3 });
+  assert.deepEqual(
+    sprintWork!.stories[0]!.tasks.map(({ id, spentTime, estimate }) => ({ id, spentTime, estimate })),
+    [
+      { id: myTask.id, spentTime: 3, estimate: 4 },
+      { id: theirTask.id, spentTime: 1.5, estimate: 2 },
+    ],
+  );
+
+  const text = await h.taigent(['tickets', ...RANGE], { env: ENV });
+  assert.equal(text.code, 0, text.stderr);
+  const line = (subject: string) => text.stdout.split('\n').find((l) => l.endsWith(`  ${subject}`))!;
+  assert.match(line('own estimate'), /  2h  remaining 4h/);
+  assert.match(line('from tasks'), /  4\.5h \(from tasks\)  /);
+  assert.match(line('estimate only'), /  5h \(estimated from tasks' Estimate\)  /);
+  assert.match(text.stdout, /your tasks 1\/1 closed, 1 in the period; spent 3h, estimate 4h, spent 3h on those closed in the period/);
+  assert.match(line('task of from tasks'), /closed 2026-11-18 10:00  spent 3h, estimate 4h  task of from tasks$/);
 });
 
 test('tickets notes bulk closes: 3 or more tickets each closed within 60 seconds of the previous one', async (t) => {
@@ -674,7 +755,7 @@ test('tickets gives each ticket not finished its remaining work, points less Spe
     ],
   });
   assert.deepEqual(report.warnings.noDueDate, [id(noDueDate), id(neither)]);
-  assert.deepEqual(report.warnings.noPoints, [id(noPoints), id(neither)]);
+  assert.deepEqual(report.warnings.noEstimate, [id(noPoints), id(neither)]);
 });
 
 test('tickets plans by due date, In progress first on the same date, splitting tickets over working days from today, or from the next working day after 17:00 and on weekends', async (t) => {

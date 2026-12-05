@@ -9,6 +9,7 @@ interface StatusJson {
   to: string;
   isClosed: boolean;
   changed: boolean;
+  spentTime: { from: number | null; to: number; changed: boolean } | null;
 }
 
 /** A project with one planned ticket of the fake user (`In progress`) and one story of someone else. */
@@ -32,7 +33,7 @@ test('status moves your ticket to the named status at once (any case, words unqu
   assert.equal(ready.stdout, `#${mine.ref} Login form (alpha): In progress → Ready for test\n`);
   assert.equal(mine.is_closed, false);
 
-  const done = await h.taigent(['status', '--project', 'alpha', `#${mine.ref}`, 'Done', '--json']);
+  const done = await h.taigent(['status', '--project', 'alpha', `#${mine.ref}`, 'Done', '--tested', '--json']);
   assert.equal(done.code, 0, done.stderr);
   assert.deepEqual(done.json<StatusJson>(), {
     ticket: { id: mine.id, ref: mine.ref, subject: 'Login form', project: { id: mine.project, slug: 'alpha', name: 'Alpha' } },
@@ -40,6 +41,7 @@ test('status moves your ticket to the named status at once (any case, words unqu
     to: 'Done',
     isClosed: true,
     changed: true,
+    spentTime: null,
   });
   assert.equal(mine.is_closed, true);
   assert.equal(mine.status_name, 'Done');
@@ -81,12 +83,65 @@ test('status reports a conflict naming the ticket when someone changed its statu
   const ready = h.fake.state.storyStatuses.find((s) => s.project === alpha.id && s.name === 'Ready')!;
   h.fake.onRequest({ method: 'GET', path: '/userstory-statuses', run: () => h.fake.editItem(mine, { status: ready.id, status_name: 'Ready' }) });
 
-  const result = await h.taigent(['status', '--project', 'alpha', String(mine.ref), 'Done', '--json']);
+  const result = await h.taigent(['status', '--project', 'alpha', String(mine.ref), 'Done', '--tested', '--json']);
 
   assert.equal(result.code, 5);
   assert.equal(result.json<{ error: { kind: string; key: string } }>().error.kind, 'conflict');
   assert.equal(result.json<{ error: { kind: string; key: string } }>().error.key, `#${mine.ref}`);
   assert.equal(mine.status_name, 'Ready');
+});
+
+test('status refuses to move a ticket to Done without --tested (exit 2, nothing written)', async (t) => {
+  const h = await startHarness(t);
+  const { mine } = seed(h.fake);
+
+  const result = await h.taigent(['status', '--project', 'alpha', String(mine.ref), 'Done']);
+
+  assert.equal(result.code, 2);
+  assert.match(result.stderr, new RegExp(`moving #${mine.ref} to Done needs --tested: confirm that it was tested and passed`));
+  assert.deepEqual(patches(h.fake), []);
+  assert.equal(mine.status_name, 'In progress');
+});
+
+test('status into Ready for test or Done needs the Spent Time: on Taiga already, or written first from --spent', async (t) => {
+  const h = await startHarness(t);
+  const { alpha, mine } = seed(h.fake);
+  const spent = h.fake.addCustomAttribute({ itemType: 'userstory', project: alpha.id, name: 'Spent Time', type: 'number' });
+  const notes = h.fake.addCustomAttribute({ itemType: 'userstory', project: alpha.id, name: 'Notes' });
+  h.fake.editAttributeValues('userstory', mine.id, { [notes.id]: 'keep me' });
+  const values = () => h.fake.state.customAttributeValues.find((v) => v.itemType === 'userstory' && v.item === mine.id)!.attributes_values;
+
+  const refused = await h.taigent(['status', '--project', 'alpha', String(mine.ref), 'Ready', 'for', 'test']);
+  assert.equal(refused.code, 2);
+  assert.match(refused.stderr, new RegExp(`#${mine.ref} has no Spent Time: moving it to Ready for test needs the hours you spent, e.g. taigent status --project alpha ${mine.ref} --spent 3 Ready for test`));
+  assert.deepEqual(patches(h.fake), []);
+
+  const moved = await h.taigent(['status', '--project', 'alpha', String(mine.ref), '--spent', '2.5', 'Ready', 'for', 'test']);
+  assert.equal(moved.code, 0, moved.stderr);
+  assert.equal(moved.stdout, `#${mine.ref} Login form (alpha): In progress → Ready for test, Spent Time none → 2.5h\n`);
+  assert.deepEqual(values(), { [notes.id]: 'keep me', [spent.id]: 2.5 }, 'the other values are kept');
+  assert.equal(mine.status_name, 'Ready for test');
+
+  // Its Spent Time is on Taiga now: Done needs only --tested.
+  const done = await h.taigent(['status', '--project', 'alpha', String(mine.ref), 'Done', '--tested', '--json']);
+  assert.equal(done.code, 0, done.stderr);
+  assert.equal(done.json<StatusJson>().spentTime, null);
+  assert.equal(mine.status_name, 'Done');
+
+  const same = await h.taigent(['status', '--project', 'alpha', String(mine.ref), 'Done', '--spent', '2.5']);
+  assert.equal(same.code, 0, same.stderr);
+  assert.equal(same.stdout, `#${mine.ref} Login form (alpha) is already Done, Spent Time already 2.5h\n`);
+});
+
+test('status --spent where the project has no Spent Time attribute is refused (exit 2, nothing written)', async (t) => {
+  const h = await startHarness(t);
+  const { mine } = seed(h.fake);
+
+  const result = await h.taigent(['status', '--project', 'alpha', String(mine.ref), '--spent', '3', 'Ready', 'for', 'test']);
+
+  assert.equal(result.code, 2);
+  assert.match(result.stderr, /alpha has no user story attribute "Spent Time": --spent has nowhere to go/);
+  assert.deepEqual(patches(h.fake), []);
 });
 
 test('comment adds the words after the ref as one comment to your ticket', async (t) => {
@@ -119,7 +174,17 @@ test('comment takes a text after -- as is, even one that starts with a dash or s
 test('status and comment need --project, a ref and what to write (exit 2 before Taiga is contacted)', async (t) => {
   const h = await startHarness(t);
 
-  for (const args of [['status', '84', 'Done'], ['status', '--project', 'alpha'], ['status', '--project', 'alpha', 'abc', 'Done'], ['status', '--project', 'alpha', '84'], ['comment', '--project', 'alpha', '84']]) {
+  for (const args of [
+    ['status', '84', 'Done'],
+    ['status', '--project', 'alpha'],
+    ['status', '--project', 'alpha', 'abc', 'Done'],
+    ['status', '--project', 'alpha', '84'],
+    ['comment', '--project', 'alpha', '84'],
+    ['status', '--project', 'alpha', '84', '--spent', '0', 'Ready', 'for', 'test'],
+    ['status', '--project', 'alpha', '84', '--spent', '3h', 'Ready', 'for', 'test'],
+    ['comment', '--project', 'alpha', '84', '--spent', '3', 'done'],
+    ['comment', '--project', 'alpha', '84', '--tested', 'done'],
+  ]) {
     const result = await h.taigent(args);
     assert.equal(result.code, 2, args.join(' '));
   }
