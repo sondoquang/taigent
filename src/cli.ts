@@ -63,7 +63,7 @@ import { checkInstall, type InstallCheck, mcpCheckTarget, type SetupClient, Setu
 import { compareSkills, SKILLS_SOURCE, SKILLS_TARGET, SkillsSourceMissingError, syncSkills } from './skills.ts';
 import { TaigaAuthError, type TaigaAuthorizer, TaigaClient, TaigaConflictError, TaigaError } from './taiga/client.ts';
 import { commentTicket, parseRef, setTicketDueDate, setTicketStatus, TicketError } from './ticket.ts';
-import { dayRange, formatTicketsText, type NewWorkRequest, parseNewWork, readTickets } from './tickets.ts';
+import { CURRENT_SPRINT, dayRange, formatTicketsText, type NewWorkRequest, parseNewWork, readTickets, SprintNotFoundError } from './tickets.ts';
 import { describeUploadOperation, executeUpload, planUpload, readUploadRemote, UploadTooLargeError } from './upload.ts';
 
 const USAGE = `Usage: taigent <command> [--project <slug>] [options]
@@ -97,7 +97,8 @@ Commands:
   tickets   List your planned tickets (Ready, In progress, Ready for test) and those moved to Done or finished from
             --from to --to, by progress group, with finishing day and due status, the plan of their remaining work by
             working day, warnings and the re-plan of tickets at risk, and the sprints of those days you take part in
-            (your stories and tasks, with every task of those stories and who does it); --eod plans from the next
+            (your stories and tasks, with every task of those stories and who does it); each project is marked scrum
+            (run in sprints) or kanban; --sprint reports one sprint per scrum project; --eod plans from the next
             working day; --new plans new work with them and suggests its due date (read-only)
   projects  List the Taiga projects you are a member of, with admin rights and whether taiga/<slug>/ exists; with
             --project, that project's issue types, severities and priorities, and what an on_create may name:
@@ -141,6 +142,9 @@ Options:
   --from, --to      tickets: first and last day (YYYY-MM-DD, inclusive, local time zone); sprint create: the
                     sprint's first and last day
   --eod             tickets: plan from the next working day, as the end-of-day reminder does
+  --sprint current|<name>  tickets: in each project run in sprints, only the stories and sprint work of its current
+                    sprint (the latest one started by today) or of the sprint named <name> (needs --project); with
+                    --project, the period is that sprint's days and --from/--to are not given
   --new <KEY>=<hours>[@<YYYY-MM-DD>]  tickets, repeatable: a story or task about to be created and assigned to you,
                     planned with your tickets: its suggested due date, the tickets due that day, and the re-plan of
                     the tickets it would push late
@@ -225,9 +229,11 @@ interface Options {
   project?: string;
   /** `tickets --project-name`: only the projects whose name contains it. */
   projectName?: string;
-  /** Range commands (`tickets`): first and last day, YYYY-MM-DD. */
+  /** Range commands (`tickets`): first and last day, YYYY-MM-DD; absent for `tickets --project --sprint`. */
   from?: string;
   to?: string;
+  /** `tickets --sprint`: `current` or a sprint name. */
+  sprint?: string;
   /** `skills` subcommand. */
   skillsAction?: SkillsAction;
   /** `sprint` subcommand, the sprint's name (`--name`, create/add) and the stories' refs (add). */
@@ -311,6 +317,7 @@ const OPTIONS = {
   spent: { type: 'string' },
   tested: { type: 'boolean', default: false },
   new: { type: 'string', multiple: true },
+  sprint: { type: 'string' },
   help: { type: 'boolean', short: 'h', default: false },
 } as const satisfies ParseArgsOptionsConfig;
 
@@ -483,14 +490,25 @@ function parseOptions(argv: string[]): Options | 'help' {
     if (values.project !== undefined) throw new UsageError('tickets takes --project or --project-name, not both');
     if (values['project-name'].trim() === '') throw new UsageError('--project-name needs a text');
   }
-  if (command === 'tickets' || (command === 'sprint' && sprintAction === 'create')) {
+  let sprint: string | undefined;
+  if (values.sprint !== undefined) {
+    if (command !== 'tickets') throw new UsageError('--sprint applies only to tickets');
+    sprint = values.sprint.trim();
+    if (sprint === '') throw new UsageError(`--sprint needs ${CURRENT_SPRINT} or a sprint name`);
+    if (sprint !== CURRENT_SPRINT && values.project === undefined) throw new UsageError(`tickets --sprint <name> needs --project; --sprint ${CURRENT_SPRINT} works in every project`);
+    if (values.project !== undefined && (values.from !== undefined || values.to !== undefined)) {
+      throw new UsageError("tickets --project --sprint reports the sprint's days: leave out --from and --to");
+    }
+  }
+  const sprintDays = sprint !== undefined && values.project !== undefined;
+  if ((command === 'tickets' && !sprintDays) || (command === 'sprint' && sprintAction === 'create')) {
     for (const name of ['from', 'to'] as const) {
       const value = values[name];
       if (value === undefined) throw new UsageError(`${command} needs --${name} <YYYY-MM-DD>`);
       if (!parseDay(value)) throw new UsageError(`--${name} must be a calendar day as YYYY-MM-DD, got "${value}"`);
     }
     if (parseDay(values.from!)! > parseDay(values.to!)!) throw new UsageError(`--from ${values.from} is after --to ${values.to}`);
-  } else if (values.from !== undefined || values.to !== undefined) {
+  } else if (!sprintDays && (values.from !== undefined || values.to !== undefined)) {
     throw new UsageError('--from and --to apply only to tickets and sprint create');
   }
   return {
@@ -499,6 +517,7 @@ function parseOptions(argv: string[]): Options | 'help' {
     projectName: values['project-name']?.trim(),
     from: values.from,
     to: values.to,
+    sprint,
     skillsAction,
     sprintAction,
     name: values.name?.trim(),
@@ -1137,7 +1156,8 @@ async function runTickets(run: Run): Promise<number> {
   const client = await connectTaiga(run);
   const project = options.project === undefined ? undefined : await client.getProjectBySlug(options.project);
   const scope = project !== undefined ? { project } : options.projectName !== undefined ? { projectName: options.projectName } : {};
-  const report = await readTickets(client, dayRange(options.from!, options.to!), now, scope, { endOfDay: options.eod, newWork: options.newWork });
+  const range = options.from === undefined ? null : dayRange(options.from, options.to!);
+  const report = await readTickets(client, range, now, scope, { endOfDay: options.eod, sprint: options.sprint, newWork: options.newWork });
   emit(run, report, () => formatTicketsText(report));
   return ExitCode.Ok;
 }
@@ -1496,6 +1516,7 @@ export async function main(argv: string[], processEnv: NodeJS.ProcessEnv = proce
     if (error instanceof LoginError) return fail(secrets, ExitCode.Usage, 'login', error, json);
     if (error instanceof PromptCancelled) return fail(secrets, ExitCode.Usage, 'usage', new UsageError('login cancelled'), json);
     if (error instanceof ProjectNotFoundError) return fail(secrets, ExitCode.Usage, 'project', error, json);
+    if (error instanceof SprintNotFoundError) return fail(secrets, ExitCode.Usage, 'sprint', error, json);
     if (
       error instanceof TicketError ||
       error instanceof SprintError ||

@@ -154,8 +154,18 @@ A story or task about to be created and assigned to you, planned with your ticke
 _Avoid_: Draft ticket, pending ticket
 
 **Sprint work**:
-In a project run in sprints, what you do in a sprint whose days overlap the reporting period: the stories of the sprint you take part in (assigned to the story or to one of its tasks), each with every task and who does it, and your tasks that belong to no story. A sprint you take no part in is left out.
+In a project with sprints, what you do in a sprint whose days overlap the reporting period, or in the sprint chosen for the report: the stories of the sprint you take part in (assigned to the story or to one of its tasks), each with every task and who does it, and your tasks that belong to no story. A sprint you take no part in is left out.
 _Avoid_: Sprint tickets (a task is not a ticket)
+
+**Scrum project**:
+A project run in sprints (Agile Scrum): its Backlog module is on and one of its sprints runs, is to come, or finished in the last 7 days. Your tickets there are reported by sprint.
+
+**Kanban project**:
+A project run on a Kanban board: any project that is not a Scrum project, such as one whose sprints all finished long ago. Your tickets there are reported by period.
+
+**Current sprint**:
+In a Scrum project, the sprint with the latest first day on or before today. Between two sprints it is the one that just finished; a long sprint that started earlier is not it.
+_Avoid_: Active sprint, open sprint (a closed sprint can be the current one)
 
 **Bulk close**:
 Three or more tickets closed one after another, each within 60 seconds of the previous one.

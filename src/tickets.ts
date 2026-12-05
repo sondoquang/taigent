@@ -8,7 +8,7 @@ import { addDays, localDay, localMinute, longDay, parseDay, weekdayName, weekday
 import { readHistories } from './metrics/history.ts';
 import { ProjectNotFoundError } from './metrics/snapshot.ts';
 import { historyStatusName } from './metrics/work.ts';
-import type { TaigaAssignedStory, TaigaClient, TaigaCustomAttribute, TaigaHistoryEntry, TaigaProjectDetail, TaigaProjectTask, TaigaStatus } from './taiga/client.ts';
+import type { TaigaAssignedStory, TaigaClient, TaigaCustomAttribute, TaigaHistoryEntry, TaigaMilestone, TaigaProjectDetail, TaigaProjectTask, TaigaStatus } from './taiga/client.ts';
 
 /** An inclusive range of days: `from` and `to` as written (YYYY-MM-DD), `start`/`end` the instants bounding it. */
 export interface DayRange {
@@ -104,7 +104,12 @@ export interface TicketsReport {
   project: string | null;
   /** The `--project-name` text: only projects whose name contains it (any case) count; null without it. */
   projectName: string | null;
+  /** The days of the period: `--from`/`--to`, or with `--project` and `--sprint`, the chosen sprint's days. */
   range: { from: string; to: string; start: string; end: string };
+  /** The `--sprint` choice (`current` or a sprint name), or null without it. */
+  sprint: string | null;
+  /** With `--sprint`: the sprint chosen in each project in scope run in sprints that has one, by project slug. */
+  selectedSprints: SelectedSprint[];
   /** The local day of "now" that due dates are compared with (YYYY-MM-DD). */
   today: string;
   /** "Now" (ISO 8601): `TAIGENT_NOW` when set, else the system clock. */
@@ -115,7 +120,10 @@ export interface TicketsReport {
   days: { date: string; finished: number; effort: number }[];
   summary: TicketsSummary;
   plan: Plan;
-  /** The sprints of the period you take part in, by project slug then first day. */
+  /**
+   * The sprints of the period you take part in, by project slug then first day: with `--sprint`, only the chosen
+   * sprints. The sprints of a project whose Backlog module is off are left out.
+   */
   sprints: SprintWork[];
   /** Each list in the order of `tickets`. */
   warnings: {
@@ -260,6 +268,42 @@ export interface TicketsScope {
   projectName?: string;
 }
 
+/**
+ * How a project is run: in sprints (a **Scrum project**: its Backlog module is on and a sprint of it runs, is to come, or
+ * finished at most SPRINT_GAP_DAYS ago) or on a Kanban board (a **Kanban project**: any other, such as one whose sprints
+ * all finished long ago). Taiga's module flags alone cannot tell: projects run on a board often keep the Backlog on.
+ */
+export type WorkMethod = 'scrum' | 'kanban';
+
+/** Days a sprint counts after its last day, so a Scrum project stays one between two sprints. */
+const SPRINT_GAP_DAYS = 7;
+
+/** `--sprint current`: in each project run in sprints, its **Current sprint**: the latest one that has started by today. */
+export const CURRENT_SPRINT = 'current';
+
+/** The sprint `--sprint` chose in a project. */
+export interface SelectedSprint {
+  project: { id: number; slug: string; name: string };
+  id: number;
+  name: string;
+  /** First and last day, YYYY-MM-DD. */
+  start: string;
+  finish: string;
+  closed: boolean;
+}
+
+/** `--project --sprint` found no sprint: the project is run on a Kanban board, or has no such sprint. */
+export class SprintNotFoundError extends Error {}
+
+/**
+ * The Current sprint of `sprints` on `today`: the one with the latest first day on or before today, an open one before
+ * a closed one on the same first day, then the newest; undefined when none has started. Between two sprints it is the
+ * one that just finished.
+ */
+export function currentSprintOf<T extends Pick<TaigaMilestone, 'id' | 'start' | 'closed'>>(sprints: readonly T[], today: string): T | undefined {
+  return sprints.filter((sprint) => sprint.start <= today).sort((a, b) => b.start.localeCompare(a.start) || Number(a.closed) - Number(b.closed) || b.id - a.id)[0];
+}
+
 /** A proposed new due date for an At risk ticket, for `taigent due --project <project> <ref> <proposedDueDate> <comment>`. */
 export interface ReplanEntry extends TicketId {
   id: number;
@@ -295,8 +339,8 @@ export interface TicketsSummary {
   notFinished: { total: number; byDueStatus: Record<'Overdue' | 'Due today' | 'On track' | 'No due date', number> };
   /** Hours in total, and the hours and tickets of each effort source. */
   effort: { hours: number; spent: { hours: number; tickets: number }; points: { hours: number; tickets: number }; estimate: { hours: number; tickets: number } };
-  /** Most tickets first, then by slug. */
-  projects: { slug: string; name: string; tickets: number }[];
+  /** Most tickets first, then by slug; each with how it is run. */
+  projects: { slug: string; name: string; tickets: number; method: WorkMethod }[];
 }
 
 /** The range from `from` to `to` inclusive; both must be calendar days (`parseDay`), `from` not after `to`. */
@@ -441,7 +485,7 @@ function daysOf(tickets: Ticket[], range: DayRange): TicketsReport['days'] {
   return days;
 }
 
-function summarize(tickets: Ticket[]): TicketsSummary {
+function summarize(tickets: Ticket[], methods: Map<number, WorkMethod>): TicketsSummary {
   const finished = tickets.filter((ticket) => ticket.isFinished);
   const notFinished = tickets.filter((ticket) => !ticket.isFinished);
   const count = <S extends string>(group: Ticket[], statuses: readonly S[]) =>
@@ -462,7 +506,7 @@ function summarize(tickets: Ticket[]): TicketsSummary {
     notFinished: { total: notFinished.length, byDueStatus: count(notFinished, ['Overdue', 'Due today', 'On track', 'No due date']) },
     effort: { hours: sumHours(tickets), spent: bySource('spent'), points: bySource('points'), estimate: bySource('estimate') },
     projects: [...byProject]
-      .map(([slug, group]) => ({ slug, name: group[0]!.project.name, tickets: group.length }))
+      .map(([slug, group]) => ({ slug, name: group[0]!.project.name, tickets: group.length, method: methods.get(group[0]!.project.id)! }))
       .sort((a, b) => b.tickets - a.tickets || a.slug.localeCompare(b.slug)),
   };
 }
@@ -704,23 +748,40 @@ function replanOf(
   };
 }
 
-/** Reads shared by tickets and sprints, each made once: a project's members and tasks, and a task's hours. */
+/**
+ * Reads shared by tickets and sprints, each made once: a project's members, tasks, sprints and whether its Backlog
+ * module is on, and a task's hours.
+ */
 interface Readers {
   usernamesOf: (projectId: number) => Promise<Map<number, string>>;
   tasksOf: (projectId: number) => Promise<TaigaProjectTask[]>;
   taskHoursOf: (projectId: number, taskId: number) => Promise<Hours>;
+  milestonesOf: (projectId: number) => Promise<TaigaMilestone[]>;
+  backlogOn: (projectId: number) => Promise<boolean>;
 }
 
 /**
- * The sprints of `projects` whose days overlap the range, with the stories you take part in and every task of them
- * (with its Spent Time and Estimate), and your tasks without a story; a sprint you take no part in is left out. Reads
- * each project's sprints, and, for a project with a sprint in the period, its stories and tasks.
+ * The sprints of `projects` whose days overlap the project's range (`rangeOf`), or with `selection` the sprint chosen
+ * in each project, with the stories you take part in and every task of them (with its Spent Time and Estimate), and
+ * your tasks without a story; a sprint you take no part in, and those of a project whose Backlog module is off, are
+ * left out. Reads each project's sprints (without `selection`), and, for a project with a sprint to report, its
+ * stories and tasks.
  */
-async function readSprintWork(client: TaigaClient, me: number, projects: { id: number; slug: string; name: string }[], range: DayRange, readers: Readers): Promise<SprintWork[]> {
+async function readSprintWork(
+  client: TaigaClient,
+  me: number,
+  projects: { id: number; slug: string; name: string }[],
+  rangeOf: (projectId: number) => DayRange,
+  selection: Map<number, SelectedSprint> | null,
+  readers: Readers,
+): Promise<SprintWork[]> {
   const work: SprintWork[] = [];
   for (const project of projects) {
-    const sprints = (await client.listMilestones(project.id)).filter((sprint) => sprint.start <= range.to && sprint.finish >= range.from);
-    if (sprints.length === 0) continue;
+    const range = rangeOf(project.id);
+    const chosen = selection?.get(project.id);
+    const sprints: Pick<TaigaMilestone, 'id' | 'name' | 'start' | 'finish' | 'closed'>[] =
+      selection === null ? (await readers.milestonesOf(project.id)).filter((sprint) => sprint.start <= range.to && sprint.finish >= range.from) : chosen === undefined ? [] : [chosen];
+    if (sprints.length === 0 || !(await readers.backlogOn(project.id))) continue;
     const [stories, tasks, usernames] = await Promise.all([client.listStories(project.id), readers.tasksOf(project.id), readers.usernamesOf(project.id)]);
     const nameOf = (id: number) => usernames.get(id) ?? id;
     const hoursOfTask = (task: TaigaProjectTask) => readers.taskHoursOf(project.id, task.id);
@@ -791,25 +852,70 @@ async function readSprintWork(client: TaigaClient, me: number, projects: { id: n
  * Spent Time or any estimate (one request per item, only in projects with such attributes). Only finished tickets and
  * Done stories that may have moved to Done or finished in the range have their history read (one request each), with
  * their project's statuses. With `sprints` (the default), also the Sprint work of the projects in scope
- * (`readSprintWork`). With `endOfDay`, the plan starts on the next working day, as after 17:00 (`planStart`). With
- * `newWork`, also the plan with that new work (`planNewWork`). A `projectName` no project of the user's matches is a
- * ProjectNotFoundError.
+ * (`readSprintWork`). With `sprint` (`CURRENT_SPRINT` or a sprint name), each project in scope run in sprints has its
+ * sprint chosen: there the period is that sprint's days, its tickets are the stories of that sprint, and its Sprint
+ * work is that sprint alone; `range` may then be null with `scope.project` (the period is the sprint's days), and a
+ * project without such a sprint, or run on a Kanban board, is a SprintNotFoundError. With `endOfDay`, the plan starts
+ * on the next working day, as after 17:00 (`planStart`). With `newWork`, also the plan with that new work
+ * (`planNewWork`). A `projectName` no project of the user's matches is a ProjectNotFoundError.
  */
 export async function readTickets(
   client: TaigaClient,
-  range: DayRange,
+  range: DayRange | null,
   now: Date,
   scope: TicketsScope = {},
-  { endOfDay = false, sprints = true, newWork }: { endOfDay?: boolean; sprints?: boolean; newWork?: NewWorkRequest[] } = {},
+  { endOfDay = false, sprints = true, sprint, newWork }: { endOfDay?: boolean; sprints?: boolean; sprint?: string; newWork?: NewWorkRequest[] } = {},
 ): Promise<TicketsReport> {
   const today = localDay(now);
   const me = await client.getMe();
   const named = scope.projectName?.toLowerCase();
   const inScope = (project: { name: string }) => named === undefined || project.name.toLowerCase().includes(named);
-  const projects = scope.project ? [scope.project] : sprints || named !== undefined ? (await client.listMemberProjects(me.id)).filter(inScope) : [];
+  const projects = scope.project ? [scope.project] : sprints || sprint !== undefined || named !== undefined ? (await client.listMemberProjects(me.id)).filter(inScope) : [];
   if (named !== undefined && projects.length === 0) throw new ProjectNotFoundError(`no project of yours on ${client.apiUrl} has a name containing "${scope.projectName}"`);
+  const details = new Map<number, Promise<TaigaProjectDetail | undefined>>();
+  const detailOf = (projectId: number) => details.get(projectId) ?? details.set(projectId, client.findProject(projectId)).get(projectId)!;
+  const usernamesOf = async (projectId: number) => new Map((await detailOf(projectId))?.members.map((member) => [member.id, member.username]));
+  const milestones = new Map<number, Promise<TaigaMilestone[]>>();
+  const milestonesOf = (projectId: number) => milestones.get(projectId) ?? milestones.set(projectId, client.listMilestones(projectId)).get(projectId)!;
+  const backlogOn = async (projectId: number) => (await detailOf(projectId))?.modules.is_backlog_activated === true;
+  const methodOf = async (projectId: number): Promise<WorkMethod> => {
+    if (!(await backlogOn(projectId))) return 'kanban';
+    const since = addDays(today, -SPRINT_GAP_DAYS);
+    return (await milestonesOf(projectId)).some((sprint) => sprint.finish >= since) ? 'scrum' : 'kanban';
+  };
+  const selectedSprints: SelectedSprint[] = [];
+  if (sprint !== undefined) {
+    for (const project of projects) {
+      const all = await milestonesOf(project.id);
+      // A sprint named is reported in any project; the current sprint only in a Scrum project.
+      const current = sprint === CURRENT_SPRINT ? currentSprintOf(all, today) : undefined;
+      const chosen =
+        sprint === CURRENT_SPRINT ? (current && (await methodOf(project.id)) === 'scrum' ? current : undefined) : all.find((candidate) => candidate.name.trim().toLowerCase() === sprint.toLowerCase());
+      if (chosen === undefined) continue;
+      const { id, name, start, finish, closed } = chosen;
+      selectedSprints.push({ project: { id: project.id, slug: project.slug, name: project.name }, id, name, start, finish, closed });
+    }
+    selectedSprints.sort((a, b) => a.project.slug.localeCompare(b.project.slug));
+    if (scope.project && selectedSprints.length === 0) {
+      const { slug, id } = scope.project;
+      throw new SprintNotFoundError(
+        sprint !== CURRENT_SPRINT
+          ? `project ${slug} has no sprint named "${sprint}"`
+          : (await methodOf(id)) === 'kanban'
+            ? `project ${slug} is run on a Kanban board: no sprint of it runs, is to come or finished in the last ${SPRINT_GAP_DAYS} days, or its Backlog module is off`
+            : `no sprint of project ${slug} has started by ${today}`,
+      );
+    }
+  }
+  const sprintOf = new Map(selectedSprints.map((selected) => [selected.project.id, selected]));
+  const sprintRanges = new Map(selectedSprints.map((selected) => [selected.project.id, dayRange(selected.start, selected.finish)]));
+  if (range === null && (scope.project === undefined || sprint === undefined)) throw new Error('readTickets needs a range, unless one project has a sprint chosen');
+  const period = range ?? sprintRanges.get(scope.project!.id)!;
+  const rangeOf = (projectId: number) => sprintRanges.get(projectId) ?? period;
   const candidates = (await client.listAssignedStories(me.id, scope.project?.id)).flatMap((story) => {
-    const progress = inScope(story.project) ? candidateProgress(story, range) : undefined;
+    const chosen = sprintOf.get(story.project.id);
+    if (!inScope(story.project) || (chosen !== undefined && story.milestone !== chosen.id)) return [];
+    const progress = candidateProgress(story, rangeOf(story.project.id));
     return progress === undefined ? [] : [{ story, progress, isFinished: FINISHED[progress] === true }];
   });
   const statuses = new Map<number, Map<number, TaigaStatus>>();
@@ -821,7 +927,7 @@ export async function readTickets(
     const read = await readHistories(client, group[0]!.story.project, finished.map(({ story }) => ({ type: 'story', id: story.id, fingerprint: null })));
     for (const [id, entries] of read.story) histories.set(id, entries);
   }
-  // A Done story is a ticket when it moved to Done or finished in the range.
+  // A Done story is a ticket when it moved to Done or finished in its project's range.
   const stories = candidates.flatMap((candidate) => {
     const { story, progress, isFinished } = candidate;
     if (!isFinished) return [{ ...candidate, doneAt: null, finishedAt: null }];
@@ -829,11 +935,9 @@ export async function readTickets(
     const projectStatuses = statuses.get(story.project.id)!;
     const doneAt = progress === 'Done' ? movedToDoneAt(story.closedAt, history, projectStatuses) : null;
     const finishedAt = finishedAtOf(doneAt, history, projectStatuses);
-    return progress === 'Done' && !inRange(doneAt, range) && !inRange(finishedAt, range) ? [] : [{ ...candidate, doneAt, finishedAt }];
+    const projectRange = rangeOf(story.project.id);
+    return progress === 'Done' && !inRange(doneAt, projectRange) && !inRange(finishedAt, projectRange) ? [] : [{ ...candidate, doneAt, finishedAt }];
   });
-  const details = new Map<number, Promise<TaigaProjectDetail | undefined>>();
-  const detailOf = (projectId: number) => details.get(projectId) ?? details.set(projectId, client.findProject(projectId)).get(projectId)!;
-  const usernamesOf = async (projectId: number) => new Map((await detailOf(projectId))?.members.map((member) => [member.id, member.username]));
   const hourAttributesOf = async (projectId: number, type: 'story' | 'task'): Promise<HourAttributes> => {
     const attributes = (await detailOf(projectId))?.customAttributes[type];
     return { spent: attributeIdOf(attributes, 'spent time'), estimate: attributeIdOf(attributes, 'estimate') };
@@ -850,7 +954,11 @@ export async function readTickets(
     return Promise.all(storyTasks.map((task) => taskHoursOf(story.project.id, task.id)));
   };
   const usernames = new Map<number, Map<number, string>>();
-  for (const projectId of new Set(stories.map(({ story }) => story.project.id))) usernames.set(projectId, await usernamesOf(projectId));
+  const methods = new Map<number, WorkMethod>();
+  for (const projectId of new Set(stories.map(({ story }) => story.project.id))) {
+    usernames.set(projectId, await usernamesOf(projectId));
+    methods.set(projectId, await methodOf(projectId));
+  }
   const tickets: Ticket[] = [];
   for (const { story, progress, isFinished, doneAt, finishedAt } of stories) {
     const own = await readHours(client, 'story', story.id, hourAttributesOf(story.project.id, 'story'));
@@ -894,14 +1002,16 @@ export async function readTickets(
     user: { id: me.id, username: me.username },
     project: scope.project?.slug ?? null,
     projectName: scope.projectName ?? null,
-    range: { from: range.from, to: range.to, start: range.start.toISOString(), end: range.end.toISOString() },
+    range: { from: period.from, to: period.to, start: period.start.toISOString(), end: period.end.toISOString() },
+    sprint: sprint ?? null,
+    selectedSprints,
     today,
     generatedAt: now.toISOString(),
     tickets,
-    days: daysOf(tickets, range),
-    summary: summarize(tickets),
+    days: daysOf(tickets, period),
+    summary: summarize(tickets, methods),
     plan,
-    sprints: sprints ? await readSprintWork(client, me.id, projects, range, { usernamesOf, tasksOf, taskHoursOf }) : [],
+    sprints: sprints ? await readSprintWork(client, me.id, projects, rangeOf, sprint === undefined ? null : sprintOf, { usernamesOf, tasksOf, taskHoursOf, milestonesOf, backlogOn }) : [],
     warnings: {
       overdue: notFinished.filter((ticket) => ticket.dueStatus === 'Overdue').map(ticketId),
       noDueDate: notFinished.filter((ticket) => ticket.dueDate === null).map(ticketId),
@@ -951,8 +1061,9 @@ function formatSprintTask(task: SprintTask): string {
 
 /**
  * Text form: the totals (tickets and effort; by progress group; finished and not finished tickets by due status), the
- * plan by working day, one block per project (most tickets first) with one line per ticket, the sprints of the period
- * with your stories and their tasks, then the warnings that have tickets and the re-plan.
+ * sprints `--sprint` chose, the plan by working day, one block per project (most tickets first, with how it is run)
+ * with one line per ticket, the sprints of the period with your stories and their tasks, then the warnings that have
+ * tickets and the re-plan.
  */
 export function formatTicketsText(report: TicketsReport): string {
   const { tickets, summary, plan, warnings, replan } = report;
@@ -965,6 +1076,14 @@ export function formatTicketsText(report: TicketsReport): string {
     `Progress: ${formatCounts(summary.byProgress)}`,
     `Not finished ${notFinished.total}: ${formatCounts(notFinished.byDueStatus)}`,
     `Finished ${finished.total}: ${finishedCounts}`,
+    ...(report.sprint === null
+      ? []
+      : [
+          `Sprint ${report.sprint}: ` +
+            (report.selectedSprints.length === 0
+              ? 'none in these projects'
+              : report.selectedSprints.map((selected) => `${selected.project.slug} ${selected.name}, ${selected.start} to ${selected.finish}${selected.closed ? ' (closed)' : ''}`).join('; ')),
+        ]),
     '',
     plan.days.length === 0 ? `Plan from ${plan.start}: no remaining work to plan` : `Plan from ${plan.start}, ${DAY_HOURS} per working day:`,
     ...plan.days.map(
@@ -974,7 +1093,7 @@ export function formatTicketsText(report: TicketsReport): string {
   ];
   const byProject = Map.groupBy(tickets, (ticket) => ticket.project.slug);
   for (const project of summary.projects) {
-    lines.push('', `${project.slug} (${project.name}): ${project.tickets}`);
+    lines.push('', `${project.slug} (${project.name}, ${project.method}): ${project.tickets}`);
     for (const ticket of byProject.get(project.slug) ?? []) {
       const state = ticket.isFinished ? (ticket.finishedAt === null ? 'finished' : `finished ${localMinute(ticket.finishedAt)}`) : 'not finished';
       lines.push(
