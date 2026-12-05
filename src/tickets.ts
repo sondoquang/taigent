@@ -8,7 +8,7 @@ import { addDays, localDay, localMinute, longDay, parseDay, weekdayName, weekday
 import { readHistories } from './metrics/history.ts';
 import { ProjectNotFoundError } from './metrics/snapshot.ts';
 import { historyStatusName } from './metrics/work.ts';
-import type { TaigaAssignedStory, TaigaClient, TaigaHistoryEntry, TaigaProjectDetail, TaigaProjectTask, TaigaStatus } from './taiga/client.ts';
+import type { TaigaAssignedStory, TaigaClient, TaigaCustomAttribute, TaigaHistoryEntry, TaigaProjectDetail, TaigaProjectTask, TaigaStatus } from './taiga/client.ts';
 
 /** An inclusive range of days: `from` and `to` as written (YYYY-MM-DD), `start`/`end` the instants bounding it. */
 export interface DayRange {
@@ -60,14 +60,26 @@ export interface Ticket {
   finishedAt: string | null;
   /** Null only for a finished ticket with a due date but no known finishing day: it cannot be compared. */
   dueStatus: DueStatus | null;
-  /** Hours: the Spent Time value when set (0 included), else `total_points` (1 point = 1 hour), else null. */
+  /** Hours: `spentTime` when known (0 included), else `estimate`, else null. */
   effort: number | null;
   effortSource: EffortSource | null;
   /** `total_points` (1 point = 1 hour), or null. */
   points: number | null;
-  /** The "Spent Time" value in hours, or null when empty or not a number (or the project has no such attribute). */
+  /**
+   * Hours spent: the story's "Spent Time" value, else the sum of the "Spent Time" of its tasks (those that have one);
+   * null when neither is known (empty, not a number, or the project has no such attribute).
+   */
   spentTime: number | null;
-  /** Hours: max(0, points − Spent Time) of a ticket not finished; null when finished or without points. */
+  /** Where `spentTime` comes from: the story's own attribute, or its tasks'. */
+  spentSource: 'story' | 'tasks' | null;
+  /**
+   * Hours estimated: `points`, else the story's "Estimate" value, else the sum of the "Estimate" of its tasks (those
+   * that have one); null when none is known.
+   */
+  estimate: number | null;
+  /** Where `estimate` comes from: the story's points, its "Estimate" attribute, or its tasks' "Estimate". */
+  estimateSource: 'points' | 'estimate' | 'tasks' | null;
+  /** Hours: max(0, estimate − Spent Time) of a ticket not finished; null when finished or without an estimate. */
   remainingWork: number | null;
   /** The working day it must start to finish by its due date (remaining work counted back, 8h a day); null out of the plan. */
   latestStartDay: string | null;
@@ -79,8 +91,11 @@ export interface Ticket {
   sharingTickets: TicketId[];
 }
 
-/** Where an effort comes from: the "Spent Time" custom attribute, or the story's total points (an estimate). */
-export type EffortSource = 'spent' | 'points';
+/**
+ * Where an effort comes from: hours spent (`spentTime`, the story's or its tasks'), or an estimate: the story's points,
+ * or an "Estimate" attribute (the story's or its tasks').
+ */
+export type EffortSource = 'spent' | 'points' | 'estimate';
 
 /** The `--json` output of `taigent tickets`. */
 export interface TicketsReport {
@@ -108,8 +123,8 @@ export interface TicketsReport {
     overdue: TicketId[];
     /** Not finished, no due date: out of the plan. */
     noDueDate: TicketId[];
-    /** Not finished, no points: out of the plan. */
-    noPoints: TicketId[];
+    /** Not finished, no estimate (neither points nor Estimate): out of the plan. */
+    noEstimate: TicketId[];
     /** In Ready while today is on or after its latest start day. */
     lateStart: TicketId[];
     atRisk: TicketId[];
@@ -121,7 +136,7 @@ export interface TicketsReport {
   notes: {
     /** Runs of 3 or more tickets, each closed at most 60 seconds after the previous one, by closing time. */
     bulkCloses: { count: number; first: string; last: string; tickets: TicketId[] }[];
-    /** Tickets with neither Spent Time nor points. */
+    /** Tickets with neither Spent Time nor an estimate. */
     missingEffort: TicketId[];
   };
 }
@@ -193,8 +208,11 @@ export interface SprintWork {
   closed: boolean;
   /** The whole sprint: its stories and tasks (those of its stories and those without a story), and how many are closed. */
   totals: { stories: number; storiesClosed: number; tasks: number; tasksClosed: number };
-  /** Your tasks in the sprint, how many are closed, and how many Taiga closed in the period. */
-  yourTasks: { total: number; closed: number; closedInPeriod: number };
+  /**
+   * Your tasks in the sprint, how many are closed, and how many Taiga closed in the period; the sums of their "Spent
+   * Time" and "Estimate" (hours, null when none has one), and the Spent Time of those closed in the period.
+   */
+  yourTasks: { total: number; closed: number; closedInPeriod: number; spentTime: number | null; estimate: number | null; spentInPeriod: number | null };
   /** The sprint's stories you take part in, by ref, each with every one of its tasks. */
   stories: SprintStory[];
   /** Your tasks in the sprint that belong to no story, by ref. */
@@ -231,6 +249,9 @@ export interface SprintTask {
   /** When Taiga closed it (`finished_date`, ISO 8601), null while open. */
   closedAt: string | null;
   closedInPeriod: boolean;
+  /** Its "Spent Time" and "Estimate" in hours; null when empty, not a number, or the project has no such attribute. */
+  spentTime: number | null;
+  estimate: number | null;
 }
 
 /** Which projects count: one (`--project`), those whose name contains a text (`--project-name`), else every one. */
@@ -273,7 +294,7 @@ export interface TicketsSummary {
   finished: { total: number; byDueStatus: Record<'On time' | 'Late' | 'No due date', number>; withoutFinishingDay: number };
   notFinished: { total: number; byDueStatus: Record<'Overdue' | 'Due today' | 'On track' | 'No due date', number> };
   /** Hours in total, and the hours and tickets of each effort source. */
-  effort: { hours: number; spent: { hours: number; tickets: number }; points: { hours: number; tickets: number } };
+  effort: { hours: number; spent: { hours: number; tickets: number }; points: { hours: number; tickets: number }; estimate: { hours: number; tickets: number } };
   /** Most tickets first, then by slug. */
   projects: { slug: string; name: string; tickets: number }[];
 }
@@ -333,10 +354,57 @@ function dueStatusOf(dueDate: string | null, isFinished: boolean, finishedAt: st
   return dueDate === today ? 'Due today' : 'On track';
 }
 
-function effortOf(spentTime: number | null, points: number | null): Pick<Ticket, 'effort' | 'effortSource'> {
-  if (spentTime !== null) return { effort: spentTime, effortSource: 'spent' };
-  if (points !== null) return { effort: points, effortSource: 'points' };
-  return { effort: null, effortSource: null };
+/** The Spent Time and Estimate of a story or task, in hours. */
+interface Hours {
+  spentTime: number | null;
+  estimate: number | null;
+}
+
+/** The ids of a project's "Spent Time" and "Estimate" attributes of one item type, when it has them. */
+interface HourAttributes {
+  spent: number | undefined;
+  estimate: number | undefined;
+}
+
+/** The id of the attribute named `name` (lower case; matched trimmed, in any case): the ids differ from project to project. */
+export const attributeIdOf = (attributes: readonly TaigaCustomAttribute[] | undefined, name: string) => attributes?.find((attribute) => attribute.name.trim().toLowerCase() === name)?.id;
+
+/** The number held by attribute `id` in `values`, or null (no attribute, empty, or not a number). */
+export function hoursOf(values: Record<string, unknown>, id: number | undefined): number | null {
+  const value = id === undefined ? undefined : values[String(id)];
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+/** The sum of the known hours, rounded to hundredths; null when none is known. */
+function sumKnown(hours: (number | null)[]): number | null {
+  const known = hours.filter((value): value is number => value !== null);
+  return known.length === 0 ? null : Math.round(known.reduce((sum, value) => sum + value, 0) * 100) / 100;
+}
+
+/** The Spent Time and Estimate of a story or task; reads its values only when its project has either attribute. */
+async function readHours(client: TaigaClient, type: 'story' | 'task', id: number, attributes: Promise<HourAttributes>): Promise<Hours> {
+  const { spent, estimate } = await attributes;
+  if (spent === undefined && estimate === undefined) return { spentTime: null, estimate: null };
+  const { values } = await client.getAttributeValues(type, id);
+  return { spentTime: hoursOf(values, spent), estimate: hoursOf(values, estimate) };
+}
+
+type Work = Pick<Ticket, 'effort' | 'effortSource' | 'spentTime' | 'spentSource' | 'estimate' | 'estimateSource' | 'remainingWork'>;
+
+/**
+ * The work of a ticket: hours spent from the story's Spent Time, else its tasks'; the estimate from its points, else
+ * its Estimate, else its tasks'; the effort, spent hours before any estimate; and the remaining work when not finished.
+ */
+function workOf(points: number | null, own: Hours, tasks: Hours[], isFinished: boolean): Work {
+  const tasksSpent = sumKnown(tasks.map((task) => task.spentTime));
+  const tasksEstimate = sumKnown(tasks.map((task) => task.estimate));
+  const spentTime = own.spentTime ?? tasksSpent;
+  const spentSource = own.spentTime !== null ? 'story' : tasksSpent !== null ? 'tasks' : null;
+  const [estimate, estimateSource] =
+    points !== null ? [points, 'points' as const] : own.estimate !== null ? [own.estimate, 'estimate' as const] : tasksEstimate !== null ? [tasksEstimate, 'tasks' as const] : [null, null];
+  const effortSource = spentTime !== null ? 'spent' : estimateSource === null ? null : estimateSource === 'points' ? 'points' : 'estimate';
+  const remainingWork = isFinished || estimate === null ? null : Math.max(0, toHundredths(estimate - (spentTime ?? 0))) / 100;
+  return { effort: spentTime ?? estimate, effortSource, spentTime, spentSource, estimate, estimateSource, remainingWork };
 }
 
 /** Ascending, null last. */
@@ -378,8 +446,10 @@ function summarize(tickets: Ticket[]): TicketsSummary {
   const notFinished = tickets.filter((ticket) => !ticket.isFinished);
   const count = <S extends string>(group: Ticket[], statuses: readonly S[]) =>
     Object.fromEntries(statuses.map((status) => [status, group.filter((ticket) => ticket.dueStatus === status).length])) as Record<S, number>;
-  const spent = tickets.filter((ticket) => ticket.effortSource === 'spent');
-  const points = tickets.filter((ticket) => ticket.effortSource === 'points');
+  const bySource = (source: EffortSource) => {
+    const group = tickets.filter((ticket) => ticket.effortSource === source);
+    return { hours: sumHours(group), tickets: group.length };
+  };
   const byProject = Map.groupBy(tickets, (ticket) => ticket.project.slug);
   return {
     tickets: tickets.length,
@@ -390,11 +460,7 @@ function summarize(tickets: Ticket[]): TicketsSummary {
       withoutFinishingDay: finished.filter((ticket) => ticket.dueStatus === null).length,
     },
     notFinished: { total: notFinished.length, byDueStatus: count(notFinished, ['Overdue', 'Due today', 'On track', 'No due date']) },
-    effort: {
-      hours: sumHours(tickets),
-      spent: { hours: sumHours(spent), tickets: spent.length },
-      points: { hours: sumHours(points), tickets: points.length },
-    },
+    effort: { hours: sumHours(tickets), spent: bySource('spent'), points: bySource('points'), estimate: bySource('estimate') },
     projects: [...byProject]
       .map(([slug, group]) => ({ slug, name: group[0]!.project.name, tickets: group.length }))
       .sort((a, b) => b.tickets - a.tickets || a.slug.localeCompare(b.slug)),
@@ -638,25 +704,27 @@ function replanOf(
   };
 }
 
+/** Reads shared by tickets and sprints, each made once: a project's members and tasks, and a task's hours. */
+interface Readers {
+  usernamesOf: (projectId: number) => Promise<Map<number, string>>;
+  tasksOf: (projectId: number) => Promise<TaigaProjectTask[]>;
+  taskHoursOf: (projectId: number, taskId: number) => Promise<Hours>;
+}
+
 /**
- * The sprints of `projects` whose days overlap the range, with the stories you take part in and every task of them,
- * and your tasks without a story; a sprint you take no part in is left out. Reads each project's sprints, and, for a
- * project with a sprint in the period, its stories and tasks.
+ * The sprints of `projects` whose days overlap the range, with the stories you take part in and every task of them
+ * (with its Spent Time and Estimate), and your tasks without a story; a sprint you take no part in is left out. Reads
+ * each project's sprints, and, for a project with a sprint in the period, its stories and tasks.
  */
-async function readSprintWork(
-  client: TaigaClient,
-  me: number,
-  projects: { id: number; slug: string; name: string }[],
-  range: DayRange,
-  usernamesOf: (projectId: number) => Promise<Map<number, string>>,
-): Promise<SprintWork[]> {
+async function readSprintWork(client: TaigaClient, me: number, projects: { id: number; slug: string; name: string }[], range: DayRange, readers: Readers): Promise<SprintWork[]> {
   const work: SprintWork[] = [];
   for (const project of projects) {
     const sprints = (await client.listMilestones(project.id)).filter((sprint) => sprint.start <= range.to && sprint.finish >= range.from);
     if (sprints.length === 0) continue;
-    const [stories, tasks, usernames] = await Promise.all([client.listStories(project.id), client.listProjectTasks(project.id), usernamesOf(project.id)]);
+    const [stories, tasks, usernames] = await Promise.all([client.listStories(project.id), readers.tasksOf(project.id), readers.usernamesOf(project.id)]);
     const nameOf = (id: number) => usernames.get(id) ?? id;
-    const taskOf = (task: TaigaProjectTask): SprintTask => ({
+    const hoursOfTask = (task: TaigaProjectTask) => readers.taskHoursOf(project.id, task.id);
+    const taskOf = async (task: TaigaProjectTask): Promise<SprintTask> => ({
       id: task.id,
       ref: task.ref,
       subject: task.subject,
@@ -666,6 +734,7 @@ async function readSprintWork(
       yours: task.assignedTo === me,
       closedAt: task.closedAt,
       closedInPeriod: inRange(task.closedAt, range),
+      ...(await hoursOfTask(task)),
     });
     for (const sprint of sprints) {
       const sprintStories = stories.filter((story) => story.milestone === sprint.id).sort((a, b) => a.ref - b.ref);
@@ -673,18 +742,20 @@ async function readSprintWork(
       // A story's tasks follow it into the sprint; a task without a story is in the sprint by its own milestone.
       const sprintTasks = tasks.filter((task) => (task.userStory === null ? task.milestone === sprint.id : storyIds.has(task.userStory))).sort((a, b) => a.ref - b.ref);
       const tasksByStory = Map.groupBy(sprintTasks, (task) => task.userStory);
-      const entries = sprintStories.flatMap((story): SprintStory[] => {
+      const entries: SprintStory[] = [];
+      for (const story of sprintStories) {
         const storyTasks = tasksByStory.get(story.id) ?? [];
         const yours = story.assignedUsers.includes(me);
-        if (!yours && !storyTasks.some((task) => task.assignedTo === me)) return [];
+        if (!yours && !storyTasks.some((task) => task.assignedTo === me)) continue;
         const assignees = story.assignedUsers.map(nameOf);
         const taskPeople = storyTasks.flatMap((task) => (task.assignedTo === null ? [] : [nameOf(task.assignedTo)]));
         const people = [...new Set([...assignees, ...taskPeople])];
-        return [{ id: story.id, ref: story.ref, subject: story.subject, status: story.status, isClosed: story.isClosed, assignees, yours, people, tasks: storyTasks.map(taskOf) }];
-      });
+        entries.push({ id: story.id, ref: story.ref, subject: story.subject, status: story.status, isClosed: story.isClosed, assignees, yours, people, tasks: await Promise.all(storyTasks.map(taskOf)) });
+      }
       const yourTasks = sprintTasks.filter((task) => task.assignedTo === me);
-      const withoutStory = yourTasks.filter((task) => task.userStory === null).map(taskOf);
+      const withoutStory = await Promise.all(yourTasks.filter((task) => task.userStory === null).map(taskOf));
       if (entries.length === 0 && withoutStory.length === 0) continue;
+      const yourHours = await Promise.all(yourTasks.map(hoursOfTask));
       work.push({
         project: { id: project.id, slug: project.slug, name: project.name },
         id: sprint.id,
@@ -702,6 +773,9 @@ async function readSprintWork(
           total: yourTasks.length,
           closed: yourTasks.filter((task) => task.isClosed).length,
           closedInPeriod: yourTasks.filter((task) => inRange(task.closedAt, range)).length,
+          spentTime: sumKnown(yourHours.map((hours) => hours.spentTime)),
+          estimate: sumKnown(yourHours.map((hours) => hours.estimate)),
+          spentInPeriod: sumKnown(yourTasks.flatMap((task, index) => (inRange(task.closedAt, range) ? [yourHours[index]!.spentTime] : []))),
         },
         stories: entries,
         tasksWithoutStory: withoutStory,
@@ -713,11 +787,13 @@ async function readSprintWork(
 
 /**
  * Reads every story assigned to the user in the scope and keeps the Period's tickets, with assignee usernames,
- * finishing day, due status and effort. Only finished tickets and Done stories that may have moved to Done or finished
- * in the range have their history read (one request each), with their project's statuses. With `sprints` (the
- * default), also the Sprint work of the projects in scope (`readSprintWork`). With `endOfDay`, the plan starts on the
- * next working day, as after 17:00 (`planStart`). With `newWork`, also the plan with that new work (`planNewWork`).
- * A `projectName` no project of the user's matches is a ProjectNotFoundError.
+ * finishing day, due status and work (`workOf`): its own Spent Time and Estimate, and those of its tasks when it lacks
+ * Spent Time or any estimate (one request per item, only in projects with such attributes). Only finished tickets and
+ * Done stories that may have moved to Done or finished in the range have their history read (one request each), with
+ * their project's statuses. With `sprints` (the default), also the Sprint work of the projects in scope
+ * (`readSprintWork`). With `endOfDay`, the plan starts on the next working day, as after 17:00 (`planStart`). With
+ * `newWork`, also the plan with that new work (`planNewWork`). A `projectName` no project of the user's matches is a
+ * ProjectNotFoundError.
  */
 export async function readTickets(
   client: TaigaClient,
@@ -758,20 +834,29 @@ export async function readTickets(
   const details = new Map<number, Promise<TaigaProjectDetail | undefined>>();
   const detailOf = (projectId: number) => details.get(projectId) ?? details.set(projectId, client.findProject(projectId)).get(projectId)!;
   const usernamesOf = async (projectId: number) => new Map((await detailOf(projectId))?.members.map((member) => [member.id, member.username]));
+  const hourAttributesOf = async (projectId: number, type: 'story' | 'task'): Promise<HourAttributes> => {
+    const attributes = (await detailOf(projectId))?.customAttributes[type];
+    return { spent: attributeIdOf(attributes, 'spent time'), estimate: attributeIdOf(attributes, 'estimate') };
+  };
+  const projectTasks = new Map<number, Promise<TaigaProjectTask[]>>();
+  const tasksOf = (projectId: number) => projectTasks.get(projectId) ?? projectTasks.set(projectId, client.listProjectTasks(projectId)).get(projectId)!;
+  const taskHours = new Map<number, Promise<Hours>>();
+  const taskHoursOf = (projectId: number, taskId: number) => taskHours.get(taskId) ?? taskHours.set(taskId, readHours(client, 'task', taskId, hourAttributesOf(projectId, 'task'))).get(taskId)!;
+  /** The hours of every task of `story`; none read when its project has no task Spent Time or Estimate. */
+  const storyTaskHours = async (story: TaigaAssignedStory): Promise<Hours[]> => {
+    const { spent, estimate } = await hourAttributesOf(story.project.id, 'task');
+    if (spent === undefined && estimate === undefined) return [];
+    const storyTasks = (await tasksOf(story.project.id)).filter((task) => task.userStory === story.id);
+    return Promise.all(storyTasks.map((task) => taskHoursOf(story.project.id, task.id)));
+  };
   const usernames = new Map<number, Map<number, string>>();
-  const spentTimeIds = new Map<number, number | undefined>();
-  for (const projectId of new Set(stories.map(({ story }) => story.project.id))) {
-    const detail = await detailOf(projectId);
-    usernames.set(projectId, await usernamesOf(projectId));
-    // The user story attribute "Spent Time" (trimmed, any case): its id differs from project to project.
-    spentTimeIds.set(projectId, detail?.customAttributes.story.find((attribute) => attribute.name.trim().toLowerCase() === 'spent time')?.id);
-  }
+  for (const projectId of new Set(stories.map(({ story }) => story.project.id))) usernames.set(projectId, await usernamesOf(projectId));
   const tickets: Ticket[] = [];
   for (const { story, progress, isFinished, doneAt, finishedAt } of stories) {
-    const attributeId = spentTimeIds.get(story.project.id);
-    const spent = attributeId === undefined ? undefined : (await client.getAttributeValues('story', story.id)).values[String(attributeId)];
-    const spentTime = typeof spent === 'number' && Number.isFinite(spent) ? spent : null;
-    const remainingWork = isFinished || story.totalPoints === null ? null : Math.max(0, toHundredths(story.totalPoints - (spentTime ?? 0))) / 100;
+    const own = await readHours(client, 'story', story.id, hourAttributesOf(story.project.id, 'story'));
+    // Its tasks count only for what the story itself lacks: Spent Time, or any estimate.
+    const tasks = own.spentTime === null || (story.totalPoints === null && own.estimate === null) ? await storyTaskHours(story) : [];
+    const work = workOf(story.totalPoints, own, tasks, isFinished);
     tickets.push({
       id: story.id,
       ref: story.ref,
@@ -786,11 +871,15 @@ export async function readTickets(
       closedAt: doneAt,
       finishedAt,
       dueStatus: dueStatusOf(story.dueDate, isFinished, finishedAt, today),
-      ...effortOf(spentTime, story.totalPoints),
+      effort: work.effort,
+      effortSource: work.effortSource,
       points: story.totalPoints,
-      spentTime,
-      remainingWork,
-      latestStartDay: remainingWork === null || story.dueDate === null ? null : latestStartDayOf(remainingWork, story.dueDate),
+      spentTime: work.spentTime,
+      spentSource: work.spentSource,
+      estimate: work.estimate,
+      estimateSource: work.estimateSource,
+      remainingWork: work.remainingWork,
+      latestStartDay: work.remainingWork === null || story.dueDate === null ? null : latestStartDayOf(work.remainingWork, story.dueDate),
       plannedFinishDay: null,
       atRisk: false,
       sharingTickets: [],
@@ -812,11 +901,11 @@ export async function readTickets(
     days: daysOf(tickets, range),
     summary: summarize(tickets),
     plan,
-    sprints: sprints ? await readSprintWork(client, me.id, projects, range, usernamesOf) : [],
+    sprints: sprints ? await readSprintWork(client, me.id, projects, range, { usernamesOf, tasksOf, taskHoursOf }) : [],
     warnings: {
       overdue: notFinished.filter((ticket) => ticket.dueStatus === 'Overdue').map(ticketId),
       noDueDate: notFinished.filter((ticket) => ticket.dueDate === null).map(ticketId),
-      noPoints: notFinished.filter((ticket) => ticket.points === null).map(ticketId),
+      noEstimate: notFinished.filter((ticket) => ticket.estimate === null).map(ticketId),
       lateStart: tickets.filter((ticket) => ticket.progress === 'Ready' && ticket.latestStartDay !== null && today >= ticket.latestStartDay).map(ticketId),
       atRisk: atRisk.map(ticketId),
     },
@@ -829,10 +918,12 @@ export async function readTickets(
   };
 }
 
-/** `3.5h`, `5h (estimated from points)`, or `no effort`. */
+/** `3.5h`, `3.5h (from tasks)`, `5h (estimated from points)`, `4h (estimated from Estimate)`, or `no effort`. */
 function formatEffort(ticket: Ticket): string {
   if (ticket.effort === null) return 'no effort';
-  return ticket.effortSource === 'points' ? `${ticket.effort}h (estimated from points)` : `${ticket.effort}h`;
+  if (ticket.effortSource === 'spent') return ticket.spentSource === 'tasks' ? `${ticket.effort}h (from tasks)` : `${ticket.effort}h`;
+  const from = { points: 'points', estimate: 'Estimate', tasks: "tasks' Estimate" }[ticket.estimateSource!];
+  return `${ticket.effort}h (estimated from ${from})`;
 }
 
 /** `On time 2, Late 1`: each count of a summary record. */
@@ -850,11 +941,12 @@ function formatPlanned(ticket: Ticket): string {
   return `${parts.join(', ')}  `;
 }
 
-/** `Closed  son.do (you)  closed 2026-11-18 10:00  Form`: one task of a sprint. */
+/** `Closed  son.do (you)  closed 2026-11-18 10:00  spent 3h, estimate 4h  Form`: one task of a sprint. */
 function formatSprintTask(task: SprintTask): string {
   const assignee = task.assignee === null ? 'unassigned' : `${task.assignee}${task.yours ? ' (you)' : ''}`;
   const closed = task.closedAt === null ? '' : `closed ${localMinute(task.closedAt)}  `;
-  return `#${task.ref}  ${task.status}  ${assignee}  ${closed}${task.subject}`;
+  const hours = [task.spentTime === null ? [] : [`spent ${task.spentTime}h`], task.estimate === null ? [] : [`estimate ${task.estimate}h`]].flat();
+  return `#${task.ref}  ${task.status}  ${assignee}  ${closed}${hours.length === 0 ? '' : `${hours.join(', ')}  `}${task.subject}`;
 }
 
 /**
@@ -869,7 +961,7 @@ export function formatTicketsText(report: TicketsReport): string {
   const finishedCounts = formatCounts(finished.byDueStatus) + (finished.withoutFinishingDay > 0 ? `, without a finishing day ${finished.withoutFinishingDay}` : '');
   const lines = [
     `Tickets ${report.range.from} to ${report.range.to}${scope}, assigned to ${report.user.username}, today ${report.today}: ${summary.tickets},` +
-      ` effort ${effort.hours}h (Spent Time ${effort.spent.tickets} tickets, points ${effort.points.tickets} tickets)`,
+      ` effort ${effort.hours}h (Spent Time ${effort.spent.tickets} tickets, points ${effort.points.tickets} tickets, Estimate ${effort.estimate.tickets} tickets)`,
     `Progress: ${formatCounts(summary.byProgress)}`,
     `Not finished ${notFinished.total}: ${formatCounts(notFinished.byDueStatus)}`,
     `Finished ${finished.total}: ${finishedCounts}`,
@@ -893,9 +985,15 @@ export function formatTicketsText(report: TicketsReport): string {
   if (report.sprints.length > 0) lines.push('', 'Sprints:');
   for (const sprint of report.sprints) {
     const { totals, yourTasks } = sprint;
+    const hours = [
+      yourTasks.spentTime === null ? [] : [`spent ${yourTasks.spentTime}h`],
+      yourTasks.estimate === null ? [] : [`estimate ${yourTasks.estimate}h`],
+      yourTasks.spentInPeriod === null ? [] : [`spent ${yourTasks.spentInPeriod}h on those closed in the period`],
+    ].flat();
     lines.push(
       `  ${sprint.project.slug} ${sprint.name}, ${sprint.start} to ${sprint.finish}${sprint.closed ? ' (closed)' : ''}: stories ${totals.storiesClosed}/${totals.stories} closed,` +
-        ` tasks ${totals.tasksClosed}/${totals.tasks} closed; your tasks ${yourTasks.closed}/${yourTasks.total} closed, ${yourTasks.closedInPeriod} in the period`,
+        ` tasks ${totals.tasksClosed}/${totals.tasks} closed; your tasks ${yourTasks.closed}/${yourTasks.total} closed, ${yourTasks.closedInPeriod} in the period` +
+        (hours.length === 0 ? '' : `; ${hours.join(', ')}`),
     );
     for (const story of sprint.stories) {
       lines.push(`    #${story.ref}  ${story.status}  ${story.people.join(', ') || 'nobody'}  ${story.subject}`, ...story.tasks.map((task) => `      ${formatSprintTask(task)}`));
@@ -911,7 +1009,7 @@ export function formatTicketsText(report: TicketsReport): string {
     [
       ['Overdue', labels(warnings.overdue)],
       ['No due date', labels(warnings.noDueDate)],
-      ['No points', labels(warnings.noPoints)],
+      ['No estimate', labels(warnings.noEstimate)],
       ['Late start', labels(warnings.lateStart)],
       ['At risk', atRisk],
     ] as const

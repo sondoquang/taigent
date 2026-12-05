@@ -121,18 +121,18 @@ A ticket not finished whose due date is after today.
 A ticket without a due date; it has no due status beyond this.
 
 **Effort**:
-The hours a ticket took: its Spent Time, or its points when Spent Time is empty, one point counting as one hour.
+The hours a ticket took: its Spent Time, else an estimate (its points, one point counting as one hour, else its Estimate). Spent Time and Estimate are custom fields, read from the story, else summed over its tasks.
 _Avoid_: Duration (for the reported figure)
 
 **Working day**:
 Monday to Friday, eight hours of work ending at 17:00.
 
 **Remaining work**:
-The hours a ticket still needs: its points, one point counting as one hour, less its Spent Time, never below zero.
+The hours a ticket still needs: its estimate (points, else Estimate) less its Spent Time, never below zero.
 _Avoid_: Effort (the hours a ticket took)
 
 **Plan**:
-The remaining work of your planned tickets that are not finished, laid on working days from today (from the next working day after 17:00), in due-date order with In progress first on the same date, eight hours a day. Tickets without a due date or without points stay out of it.
+The remaining work of your planned tickets that are not finished, laid on working days from today (from the next working day after 17:00), in due-date order with In progress first on the same date, eight hours a day. Tickets without a due date or without an estimate stay out of it.
 _Avoid_: Schedule, sprint
 
 **Latest start day**:

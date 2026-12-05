@@ -72,7 +72,7 @@ export function notifyMessage(kind: NotifyKind, report: TicketsReport): string |
     lines.push(
       ...section('Quá hạn', listed(warnings.overdue)),
       ...section('Chưa có hạn', listed(warnings.noDueDate)),
-      ...section('Chưa có point', listed(warnings.noPoints)),
+      ...section('Chưa có point hay Estimate', listed(warnings.noEstimate)),
       ...section('Đã tới ngày phải bắt đầu mà còn Ready', listed(warnings.lateStart, (ticket) => ` · bắt đầu muộn nhất ${shortDay(ticket.latestStartDay!)}`)),
       ...section('Có nguy cơ trễ hạn', listed(warnings.atRisk, (ticket) => {
         const sharing = ticket.sharingTickets.length === 0 ? '' : `, chung ngày với ${ticket.sharingTickets.map((id) => ticketLabel(id, ticket.project.slug)).join(', ')}`;
@@ -107,7 +107,7 @@ export function notifyMessage(kind: NotifyKind, report: TicketsReport): string |
     for (const entry of replan) lines.push(`• #${entry.ref} ${entry.subject}: ${shortDay(entry.dueDate)} → ${shortDay(entry.proposedDueDate)} — ${entry.comment}`);
   }
   const approve = replan.length > 0 ? '; đồng ý dời hạn thì nhắn "duyệt re-plan"' : '';
-  lines.push('', `Xong rồi thì nhắn "đóng hết" hoặc "đóng #<số>" để chuyển sang Ready for test (chờ QA/QC)${approve}.`);
+  lines.push('', `Xong rồi thì nhắn "đóng hết" hoặc "đóng #<số>" kèm số giờ đã làm (Spent Time) để chuyển sang Ready for test (chờ QA/QC)${approve}.`);
   return lines.join('\n');
 }
 

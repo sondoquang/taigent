@@ -6,7 +6,7 @@ allowed-tools: Bash(npx taigent tickets *) Bash(npx taigent status *) Bash(npx t
 
 # Update my ticket
 
-Change the status of, comment on, or set the due date of **tickets** (`GLOSSARY.md`: user stories assigned to the user the `taigent` CLI logs in as). The user's message is the confirmation: once each ticket and change is unambiguous, run the command straight away. The one exception is `Done`, below. The request often arrives from Telegram, in answer to the **End-of-day reminder** (`docs/cli.md` §Notify and §Telegram, in the taigent root that `taiga-setup` names); answer there with one short message.
+Change the status of, comment on, or set the due date of **tickets** (`GLOSSARY.md`: user stories assigned to the user the `taigent` CLI logs in as). The user's message is the confirmation: once each ticket and change is unambiguous, run the command straight away. Two moves need one more answer first: into `Ready for test` or `Done` the hours spent (Spent Time), and into `Done` the confirmation that the ticket was tested and passed (step 4). The request often arrives from Telegram, in answer to the **End-of-day reminder** (`docs/cli.md` §Notify and §Telegram, in the taigent root that `taiga-setup` names); answer there with one short message.
 
 It works from any directory: `npx taigent` runs the taigent the project pins, else the global one (`npm i -g taigent`), with the user's stored login. When npx cannot run taigent at all, name `taiga-setup` as the fix.
 
@@ -19,7 +19,7 @@ Done when you hold its JSON.
 ## 2. Pick the change
 
 - **Close** ("close them", "đóng hết", "đóng #84", "xong", "done", "close"): `Ready for test`, the ticket waiting for QA/QC.
-- **`Done`**: only when the user asks for `Done` by name and says the tickets were tested. Asked for `Done` without saying so: ask whether they were tested, and write nothing until they confirm.
+- **`Done`**: only when the user asks for `Done` by name; it is confirmed in step 4.
 - Another status: its name from `docs/taiga/conventions.md` §7 (`In progress`, `Ready for test`…), as the user wrote it.
 - **A comment**: the user's words, as written.
 - **Approve the re-plan** ("approve the re-plan", "duyệt re-plan", "ok re-plan"): each `replan` entry's `proposedDueDate` with its `comment`, as printed.
@@ -39,20 +39,29 @@ For the re-plan: in answer to the end-of-day reminder, the `replan` entries of i
 
 Done when every ticket is a `ref` and a project slug, with nothing left to guess.
 
-## 4. Write
+## 4. Ask what the move needs
+
+Skip this step for a comment, a re-plan, or a status other than `Ready for test` and `Done`. Ask both questions below in one go, in the user's language: with the agent's question tool, a quick form (Claude Code `AskUserQuestion`, a form or dialog in other agents); on Telegram, or with no such tool, one short message. Without any way to ask (a headless run), write nothing for these tickets and name what is missing.
+
+- **Spent Time**, for each ticket moving into `Ready for test` or `Done` whose `spentSource` in step 1's JSON is not `story` (the story has no Spent Time of its own): the hours spent on it, a number above 0, one field per ticket. Hours the user already gave ("đóng #84 3h", "#84 mất 2.5 giờ") are the answer for that ticket: do not ask again.
+- **Tested and passed**, for each ticket moving into `Done`: a yes/no per ticket, "#84 <subject> đã test và passed?", preselected to no. Only a yes moves that ticket to `Done`; a no or no answer leaves it as it is, and say so in the report.
+
+Done when every ticket of step 3 has its hours (or keeps the Spent Time it has) and every ticket for `Done` a yes, or is dropped with its reason.
+
+## 5. Write
 
 For each ticket, one command alone in its own shell call, in the order of step 3:
 
-- Status: `npx taigent status --project <slug> <ref> <status words>`, e.g. `npx taigent status --project vigo-auth 84 Ready for test` (the words need no quotes).
+- Status: `npx taigent status --project <slug> <ref> <status words>`, e.g. `npx taigent status --project vigo-auth 84 Ready for test` (the words need no quotes), with `--spent <hours>` when step 4 gave its hours, and `--tested` for `Done` once step 4 has its yes: `npx taigent status --project vigo-auth 84 --spent 3 --tested Done`.
 - Comment: `npx taigent comment --project <slug> <ref> '<text>'`, the text in single quotes with any single quote in it dropped.
 - Re-plan entry: `npx taigent due --project <project> <ref> <proposedDueDate> -- '<comment>'`, the entry's `comment` in single quotes with any single quote in it dropped. Approving the same entry twice is harmless: the command then changes nothing.
 
-Exit 2 names what is wrong (a ticket not assigned to the user, an unknown status with the valid ones listed, an invalid day): relay it and go on with the next ticket. Exit 5 `conflict`: someone changed the ticket meanwhile; run `taigent tickets` again and retry that ticket once. Exit 2 `not logged in`, or exit 5 naming a refused or expired login: stop and name `taiga-setup` as the fix.
+Exit 2 names what is wrong (a ticket not assigned to the user, an unknown status with the valid ones listed, an invalid day, a missing Spent Time or `--tested`): relay it and go on with the next ticket. Exit 2 `has no user story attribute "Spent Time"`: that project keeps no Spent Time; run the same command once more without `--spent`. Exit 5 `conflict`: someone changed the ticket meanwhile; run `taigent tickets` again and retry that ticket once. Exit 2 `not logged in`, or exit 5 naming a refused or expired login: stop and name `taiga-setup` as the fix.
 
 Done when every ticket of step 3 has run its command.
 
-## 5. Report
+## 6. Report
 
-One line per ticket from the command's output, in the user's language: `#84 Login form (vigo-auth): In progress → Ready for test`, `#2 Export (vigo-medical-hub): due date 2026-11-20 → 2026-11-23, with a comment`, already in that status or due date, or the error. Moving 3 or more tickets to `Done` within a minute shows as a **Bulk close** in `taiga-my-tickets`: when that happens, say so in one line. After a close to `Ready for test`, add that `Done` follows once QA/QC has tested them.
+One line per ticket from the command's output, in the user's language: `#84 Login form (vigo-auth): In progress → Ready for test, Spent Time none → 3h`, `#2 Export (vigo-medical-hub): due date 2026-11-20 → 2026-11-23, with a comment`, already in that status or due date, left as it was (not confirmed tested), or the error. Moving 3 or more tickets to `Done` within a minute shows as a **Bulk close** in `taiga-my-tickets`: when that happens, say so in one line. After a close to `Ready for test`, add that `Done` follows once QA/QC has tested them.
 
 Done when the user has every ticket's outcome.

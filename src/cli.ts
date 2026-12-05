@@ -116,7 +116,9 @@ Commands:
             that name and those days, an error when it has that name and other days)
   sprint add <ref>...  Put the user stories #<ref> of --project into sprint --name (requires --yes; unchanged when
             already in it)
-  status <ref> <status>   Move your ticket #<ref> of --project to that status, e.g. \`status 84 Done\` (writes at once)
+  status <ref> <status>   Move your ticket #<ref> of --project to that status, e.g. \`status 84 --spent 3 Ready for test\`
+            (writes at once); Ready for test and Done need the ticket's Spent Time (on Taiga already, or --spent),
+            Done also --tested
   comment <ref> <text>    Add a comment to your ticket #<ref> of --project (writes at once)
   due <ref> <YYYY-MM-DD> [comment]  Set the due date of your ticket #<ref> of --project, with an optional comment giving
             the reason, in one write, e.g. \`due 84 2026-11-24 trùng ngày với #85\` (writes at once; nothing when
@@ -143,6 +145,8 @@ Options:
                     planned with your tickets: its suggested due date, the tickets due that day, and the re-plan of
                     the tickets it would push late
   --name <name>     sprint create, sprint add: the sprint's name
+  --spent <hours>   status: write the hours you spent into the ticket's Spent Time first (above 0, e.g. 3 or 1.5)
+  --tested          status: confirm the ticket was tested and passed (needed to move it to Done)
   --ref <n>, --key <KEY>  adopt: the Taiga ref of the hand-made item and the key of the new backlog item; pull: --key
                     only, the backlog item to pull (default: every blocked item)
   --epic <KEY>, --story <KEY>  adopt: the manifest parent of a user story (an epic) or of a task (a story)
@@ -238,6 +242,10 @@ interface Options {
   dueDate?: string;
   /** `tickets --eod`: plan from the next working day, as the end-of-day reminder does. */
   eod: boolean;
+  /** `status --spent`: hours to write into the ticket's Spent Time. */
+  spent?: number;
+  /** `status --tested`: the ticket was tested and passed. */
+  tested: boolean;
   /** `tickets --new`: new work to plan with the tickets. */
   newWork?: NewWorkRequest[];
   /** `adopt`: key of the new backlog item (`--key`); `pull`: the backlog item to pull, absent for every blocked one. */
@@ -300,6 +308,8 @@ const OPTIONS = {
   yes: { type: 'boolean', default: false },
   'dry-run': { type: 'boolean', default: false },
   eod: { type: 'boolean', default: false },
+  spent: { type: 'string' },
+  tested: { type: 'boolean', default: false },
   new: { type: 'string', multiple: true },
   help: { type: 'boolean', short: 'h', default: false },
 } as const satisfies ParseArgsOptionsConfig;
@@ -450,6 +460,12 @@ function parseOptions(argv: string[]): Options | 'help' {
   if (values['cache-dir'] !== undefined && command !== 'metrics') throw new UsageError('--cache-dir applies only to metrics');
   if (values['cache-dir'] === '') throw new UsageError('--cache-dir needs a directory');
   if (values.eod && command !== 'tickets') throw new UsageError('--eod applies only to tickets');
+  if ((values.spent !== undefined || values.tested) && command !== 'status') throw new UsageError('--spent and --tested apply only to status');
+  let spent: number | undefined;
+  if (values.spent !== undefined) {
+    spent = /^\d+(\.\d+)?$/.test(values.spent) ? Number(values.spent) : Number.NaN;
+    if (!(spent > 0)) throw new UsageError(`--spent needs the hours you spent, a number above 0 (e.g. 3 or 1.5), got "${values.spent}"`);
+  }
   let newWork: NewWorkRequest[] | undefined;
   if (values.new !== undefined) {
     if (command !== 'tickets') throw new UsageError('--new applies only to tickets');
@@ -504,6 +520,8 @@ function parseOptions(argv: string[]): Options | 'help' {
     dryRun: values['dry-run'],
     eod: values.eod,
     newWork,
+    spent,
+    tested: values.tested,
   };
 }
 
@@ -1214,10 +1232,11 @@ async function runSprint(run: Run): Promise<number> {
 /** `status`: move one of the user's tickets to a status, at once (the request is the confirmation). */
 async function runStatus(run: Run): Promise<number> {
   const { options } = run;
-  const change = await setTicketStatus(await connectTaiga(run), options.project!, options.ref!, options.text!);
-  const { ticket } = change;
+  const change = await setTicketStatus(await connectTaiga(run), options.project!, options.ref!, options.text!, { spent: options.spent, tested: options.tested });
+  const { ticket, spentTime } = change;
   const named = `#${ticket.ref} ${ticket.subject} (${ticket.project.slug})`;
-  emit(run, change, () => (change.changed ? `${named}: ${change.from} → ${change.to}\n` : `${named} is already ${change.to}: nothing changed\n`));
+  const spentText = spentTime === null ? '' : spentTime.changed ? `, Spent Time ${spentTime.from ?? 'none'} → ${spentTime.to}h` : `, Spent Time already ${spentTime.to}h`;
+  emit(run, change, () => (change.changed ? `${named}: ${change.from} → ${change.to}${spentText}\n` : `${named} is already ${change.to}${spentText || ': nothing changed'}\n`));
   return ExitCode.Ok;
 }
 
