@@ -36,16 +36,26 @@ export interface StatusChange {
   changed: boolean;
   /** With `--spent`: the story's "Spent Time" before and after (hours); `changed` false when it already held it. Else null. */
   spentTime: { from: number | null; to: number; changed: boolean } | null;
+  /** The `--reason` saved with the move as its comment; null when none was given or the status did not change. */
+  reason: string | null;
 }
 
-/** What `taigent status` may add to the move: the hours spent (`--spent`), and that the ticket was tested and passed (`--tested`). */
+/**
+ * What `taigent status` may add to the move: the hours spent (`--spent`), that the ticket was tested and passed
+ * (`--tested`), and why it is late (`--reason`); `today` (YYYY-MM-DD, local) tells whether its due date has passed.
+ */
 export interface StatusOptions {
+  today: string;
   spent?: number;
   tested?: boolean;
+  reason?: string;
 }
 
-/** The statuses (template names, lower case) that finish the developer's part: moving into one needs the story's Spent Time. */
-const NEEDS_SPENT_TIME: Record<string, true> = { 'ready for test': true, done: true };
+/**
+ * The statuses (template names, lower case) that finish the developer's part: moving into one needs the story's Spent
+ * Time, and the reason it is late once its due date has passed.
+ */
+const FINISHING: Record<string, true> = { 'ready for test': true, done: true };
 
 /** The `--json` output of `taigent comment`. */
 export interface CommentAdded {
@@ -95,17 +105,21 @@ async function withTicketKey<T>(ref: number, write: () => Promise<T>): Promise<T
 /**
  * Moves the user's ticket `#ref` of `slug` to the status named `statusName`, after writing `spent` into the story's
  * "Spent Time" when given. Moving into Ready for test or Done needs a Spent Time, on Taiga already or as `spent`
- * (unless the project has no such attribute), and moving into Done needs `tested`; otherwise a TicketError, before
- * anything is written. Writes nothing it already holds.
+ * (unless the project has no such attribute), and a `reason` when its due date is before `today`; moving into Done
+ * needs `tested`; otherwise a TicketError, before anything is written. The reason is saved with the status, in the
+ * same write, as its comment. Writes nothing it already holds.
  */
-export async function setTicketStatus(client: TaigaClient, slug: string, ref: number, statusName: string, { spent, tested = false }: StatusOptions = {}): Promise<StatusChange> {
+export async function setTicketStatus(client: TaigaClient, slug: string, ref: number, statusName: string, { today, spent, tested = false, reason }: StatusOptions): Promise<StatusChange> {
   const story = await findOwnTicket(client, slug, ref);
   const status = findStatus(await client.listStatuses('story', story.project.id), statusName, slug);
   const changed = status.name !== story.status;
   const target = status.name.trim().toLowerCase();
   if (changed && target === 'done' && !tested) throw new TicketError(`moving #${ref} to ${status.name} needs --tested: confirm that it was tested and passed`);
-  const needsSpent = changed && NEEDS_SPENT_TIME[target] === true;
-  const attributeId = spent !== undefined || needsSpent ? attributeIdOf((await client.findProject(story.project.id))?.customAttributes.story, 'spent time') : undefined;
+  const finishes = changed && FINISHING[target] === true;
+  if (finishes && reason === undefined && story.dueDate !== null && story.dueDate < today) {
+    throw new TicketError(`#${ref} was due ${story.dueDate}: moving it to ${status.name} needs the reason it is late, e.g. taigent status --project ${slug} ${ref} --reason '<why>' ${status.name}`);
+  }
+  const attributeId = spent !== undefined || finishes ? attributeIdOf((await client.findProject(story.project.id))?.customAttributes.story, 'spent time') : undefined;
   let spentTime: StatusChange['spentTime'] = null;
   if (attributeId === undefined) {
     if (spent !== undefined) throw new TicketError(`${slug} has no user story attribute "Spent Time": --spent has nowhere to go`);
@@ -120,8 +134,9 @@ export async function setTicketStatus(client: TaigaClient, slug: string, ref: nu
       if (spentTime.changed) await withTicketKey(ref, () => client.updateAttributeValues('story', story.id, { ...current.values, [String(attributeId)]: spent }, current.version));
     }
   }
-  if (changed) await withTicketKey(ref, () => client.editStory(story.id, { status: status.id }, story.version));
-  return { ticket: ticketRefOf(story), from: story.status, to: status.name, isClosed: status.isClosed, changed, spentTime };
+  const written = changed ? (reason ?? null) : null;
+  if (changed) await withTicketKey(ref, () => client.editStory(story.id, { status: status.id, ...(written === null ? {} : { comment: written }) }, story.version));
+  return { ticket: ticketRefOf(story), from: story.status, to: status.name, isClosed: status.isClosed, changed, spentTime, reason: written };
 }
 
 /** Adds `comment` to the user's ticket `#ref` of `slug`. */

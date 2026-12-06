@@ -532,6 +532,10 @@ export interface TaigaHistoryEntry {
   milestone: { from: number | null; to: number | null } | null;
   /** Whether it changed the description (its text is not kept: only the edit counts). */
   description: boolean;
+  /** The comment saved with it (trimmed); null when none, or deleted. A comment alone is an entry too. */
+  comment: string | null;
+  /** The id of the user who made it (`user.pk`), null when Taiga sends none. */
+  user: number | null;
 }
 
 /**
@@ -669,11 +673,15 @@ function parseHistoryEntry(raw: unknown): TaigaHistoryEntry {
     return id === null ? null : { id, name: typeof name === 'string' ? name : null };
   };
   const milestone = historyPair(r.diff, 'milestone');
+  const comment = typeof r.comment === 'string' && r.delete_comment_date == null ? r.comment.trim() : '';
+  const user = isRecord(r.user) && typeof r.user.pk === 'number' ? r.user.pk : null;
   return {
     at: field(r, 'created_at', 'string', what),
     status: status ? { from: statusAt(0), to: statusAt(1) } : null,
     milestone: milestone ? { from: historyId(milestone[0]), to: historyId(milestone[1]) } : null,
     description: historyPair(r.diff, 'description') !== undefined,
+    comment: comment === '' ? null : comment,
+    user,
   };
 }
 

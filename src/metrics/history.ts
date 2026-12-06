@@ -28,7 +28,7 @@ export interface HistoryItem {
 }
 
 /** Bumped whenever the file's shape or `TaigaHistoryEntry` changes, so an old file is read again. */
-const CACHE_VERSION = 3;
+const CACHE_VERSION = 4;
 
 /** The --cache-dir cannot hold the cache file (not a directory, no permission). Maps to ExitCode.Usage. */
 export class HistoryCacheError extends Error {}

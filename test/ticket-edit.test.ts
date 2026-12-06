@@ -10,7 +10,11 @@ interface StatusJson {
   isClosed: boolean;
   changed: boolean;
   spentTime: { from: number | null; to: number; changed: boolean } | null;
+  reason: string | null;
 }
+
+// Thursday 2026-11-19, 10:00 in UTC+7: a ticket due 2026-11-18 is overdue, one due 2026-11-19 is not.
+const NOW_ENV = { TZ: 'Asia/Ho_Chi_Minh', TAIGENT_NOW: '2026-11-19T03:00:00.000Z' };
 
 /** A project with one planned ticket of the fake user (`In progress`) and one story of someone else. */
 function seed(fake: FakeTaiga) {
@@ -42,6 +46,7 @@ test('status moves your ticket to the named status at once (any case, words unqu
     isClosed: true,
     changed: true,
     spentTime: null,
+    reason: null,
   });
   assert.equal(mine.is_closed, true);
   assert.equal(mine.status_name, 'Done');
@@ -144,6 +149,53 @@ test('status --spent where the project has no Spent Time attribute is refused (e
   assert.deepEqual(patches(h.fake), []);
 });
 
+test('status into Ready for test or Done of a ticket whose due date has passed needs --reason, saved with the move in one PATCH', async (t) => {
+  const h = await startHarness(t);
+  const { mine } = seed(h.fake);
+  mine.due_date = '2026-11-18';
+
+  const refused = await h.taigent(['status', '--project', 'alpha', String(mine.ref), 'Ready', 'for', 'test'], { env: NOW_ENV });
+  assert.equal(refused.code, 2);
+  assert.match(refused.stderr, new RegExp(`#${mine.ref} was due 2026-11-18: moving it to Ready for test needs the reason it is late, e.g. taigent status --project alpha ${mine.ref} --reason '<why>' Ready for test`));
+  assert.deepEqual(patches(h.fake), []);
+
+  // Not a finishing move: no reason needed, even overdue.
+  const ready = await h.taigent(['status', '--project', 'alpha', String(mine.ref), 'Ready'], { env: NOW_ENV });
+  assert.equal(ready.code, 0, ready.stderr);
+
+  const moved = await h.taigent(['status', '--project', 'alpha', String(mine.ref), '--reason', ' Chờ API bên đối tác tới 18/11 ', 'Ready', 'for', 'test', '--json'], { env: NOW_ENV });
+  assert.equal(moved.code, 0, moved.stderr);
+  assert.equal(moved.json<StatusJson>().reason, 'Chờ API bên đối tác tới 18/11');
+  assert.equal(mine.status_name, 'Ready for test');
+  assert.equal(patches(h.fake).length, 2, 'the status and its reason go in one PATCH');
+  assert.deepEqual(h.fake.state.comments, [{ itemType: 'userstory', item: mine.id, user: h.fake.user.id, comment: 'Chờ API bên đối tác tới 18/11' }]);
+
+  // Ready for test → Done of an overdue ticket needs one too.
+  const done = await h.taigent(['status', '--project', 'alpha', String(mine.ref), 'Done', '--tested'], { env: NOW_ENV });
+  assert.equal(done.code, 2);
+  assert.match(done.stderr, /was due 2026-11-18: moving it to Done needs the reason it is late/);
+  const doneWithReason = await h.taigent(['status', '--project', 'alpha', String(mine.ref), 'Done', '--tested', '--reason', 'QA test xong muộn'], { env: NOW_ENV });
+  assert.equal(doneWithReason.code, 0, doneWithReason.stderr);
+  assert.equal(doneWithReason.stdout, `#${mine.ref} Login form (alpha): Ready for test → Done, with the reason\n`);
+});
+
+test('status into Ready for test on the due date needs no reason, and --reason with no move writes nothing', async (t) => {
+  const h = await startHarness(t);
+  const { mine } = seed(h.fake);
+  mine.due_date = '2026-11-19';
+
+  const moved = await h.taigent(['status', '--project', 'alpha', String(mine.ref), 'Ready', 'for', 'test', '--json'], { env: NOW_ENV });
+  assert.equal(moved.code, 0, moved.stderr);
+  assert.equal(moved.json<StatusJson>().reason, null);
+
+  const same = await h.taigent(['status', '--project', 'alpha', String(mine.ref), '--reason', 'late', 'Ready', 'for', 'test', '--json'], { env: NOW_ENV });
+  assert.equal(same.code, 0, same.stderr);
+  assert.equal(same.json<StatusJson>().changed, false);
+  assert.equal(same.json<StatusJson>().reason, null);
+  assert.equal(patches(h.fake).length, 1);
+  assert.deepEqual(h.fake.state.comments, []);
+});
+
 test('comment adds the words after the ref as one comment to your ticket', async (t) => {
   const h = await startHarness(t);
   const { mine } = seed(h.fake);
@@ -184,6 +236,8 @@ test('status and comment need --project, a ref and what to write (exit 2 before 
     ['status', '--project', 'alpha', '84', '--spent', '3h', 'Ready', 'for', 'test'],
     ['comment', '--project', 'alpha', '84', '--spent', '3', 'done'],
     ['comment', '--project', 'alpha', '84', '--tested', 'done'],
+    ['comment', '--project', 'alpha', '84', '--reason', 'late', 'done'],
+    ['status', '--project', 'alpha', '84', '--reason', '  ', 'Ready', 'for', 'test'],
   ]) {
     const result = await h.taigent(args);
     assert.equal(result.code, 2, args.join(' '));

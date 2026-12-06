@@ -8,7 +8,7 @@ import { parseArgs, type ParseArgsOptionsConfig, parseEnv } from 'node:util';
 import { AdoptError, adoptItem, type AdoptParent } from './adopt.ts';
 import { ManifestChangedError, readBacklogFile } from './backlog-write.ts';
 import { describeBootstrapOperation, executeBootstrap, planBootstrap, readBootstrapRemote } from './bootstrap.ts';
-import { parseDay } from './days.ts';
+import { localDay, parseDay } from './days.ts';
 import { ExitCode } from './exit-codes.ts';
 import { describeAppliedOperation, executePlan } from './executor.ts';
 import { errorMessage } from './guards.ts';
@@ -118,8 +118,8 @@ Commands:
   sprint add <ref>...  Put the user stories #<ref> of --project into sprint --name (requires --yes; unchanged when
             already in it)
   status <ref> <status>   Move your ticket #<ref> of --project to that status, e.g. \`status 84 --spent 3 Ready for test\`
-            (writes at once); Ready for test and Done need the ticket's Spent Time (on Taiga already, or --spent),
-            Done also --tested
+            (writes at once); Ready for test and Done need the ticket's Spent Time (on Taiga already, or --spent)
+            and, once its due date has passed, --reason; Done also --tested
   comment <ref> <text>    Add a comment to your ticket #<ref> of --project (writes at once)
   due <ref> <YYYY-MM-DD> [comment]  Set the due date of your ticket #<ref> of --project, with an optional comment giving
             the reason, in one write, e.g. \`due 84 2026-11-24 trùng ngày với #85\` (writes at once; nothing when
@@ -151,6 +151,8 @@ Options:
   --name <name>     sprint create, sprint add: the sprint's name
   --spent <hours>   status: write the hours you spent into the ticket's Spent Time first (above 0, e.g. 3 or 1.5)
   --tested          status: confirm the ticket was tested and passed (needed to move it to Done)
+  --reason <text>   status: why the ticket is late, saved with the move as its comment (needed to move a ticket whose
+                    due date has passed into Ready for test or Done)
   --ref <n>, --key <KEY>  adopt: the Taiga ref of the hand-made item and the key of the new backlog item; pull: --key
                     only, the backlog item to pull (default: every blocked item)
   --epic <KEY>, --story <KEY>  adopt: the manifest parent of a user story (an epic) or of a task (a story)
@@ -252,6 +254,8 @@ interface Options {
   spent?: number;
   /** `status --tested`: the ticket was tested and passed. */
   tested: boolean;
+  /** `status --reason`: why the ticket is late, saved with the move. */
+  reason?: string;
   /** `tickets --new`: new work to plan with the tickets. */
   newWork?: NewWorkRequest[];
   /** `adopt`: key of the new backlog item (`--key`); `pull`: the backlog item to pull, absent for every blocked one. */
@@ -316,6 +320,7 @@ const OPTIONS = {
   eod: { type: 'boolean', default: false },
   spent: { type: 'string' },
   tested: { type: 'boolean', default: false },
+  reason: { type: 'string' },
   new: { type: 'string', multiple: true },
   sprint: { type: 'string' },
   help: { type: 'boolean', short: 'h', default: false },
@@ -467,7 +472,9 @@ function parseOptions(argv: string[]): Options | 'help' {
   if (values['cache-dir'] !== undefined && command !== 'metrics') throw new UsageError('--cache-dir applies only to metrics');
   if (values['cache-dir'] === '') throw new UsageError('--cache-dir needs a directory');
   if (values.eod && command !== 'tickets') throw new UsageError('--eod applies only to tickets');
-  if ((values.spent !== undefined || values.tested) && command !== 'status') throw new UsageError('--spent and --tested apply only to status');
+  if ((values.spent !== undefined || values.tested || values.reason !== undefined) && command !== 'status') throw new UsageError('--spent, --tested and --reason apply only to status');
+  const reason = values.reason?.trim();
+  if (reason === '') throw new UsageError('--reason needs the reason the ticket is late');
   let spent: number | undefined;
   if (values.spent !== undefined) {
     spent = /^\d+(\.\d+)?$/.test(values.spent) ? Number(values.spent) : Number.NaN;
@@ -541,6 +548,7 @@ function parseOptions(argv: string[]): Options | 'help' {
     newWork,
     spent,
     tested: values.tested,
+    reason,
   };
 }
 
@@ -1252,11 +1260,15 @@ async function runSprint(run: Run): Promise<number> {
 /** `status`: move one of the user's tickets to a status, at once (the request is the confirmation). */
 async function runStatus(run: Run): Promise<number> {
   const { options } = run;
-  const change = await setTicketStatus(await connectTaiga(run), options.project!, options.ref!, options.text!, { spent: options.spent, tested: options.tested });
+  // Before Taiga, so an invalid TAIGENT_NOW fails fast.
+  const today = localDay(clockNow(run.env));
+  const { spent, tested, reason } = options;
+  const change = await setTicketStatus(await connectTaiga(run), options.project!, options.ref!, options.text!, { today, spent, tested, reason });
   const { ticket, spentTime } = change;
   const named = `#${ticket.ref} ${ticket.subject} (${ticket.project.slug})`;
   const spentText = spentTime === null ? '' : spentTime.changed ? `, Spent Time ${spentTime.from ?? 'none'} → ${spentTime.to}h` : `, Spent Time already ${spentTime.to}h`;
-  emit(run, change, () => (change.changed ? `${named}: ${change.from} → ${change.to}${spentText}\n` : `${named} is already ${change.to}${spentText || ': nothing changed'}\n`));
+  const reasonText = change.reason === null ? '' : ', with the reason';
+  emit(run, change, () => (change.changed ? `${named}: ${change.from} → ${change.to}${spentText}${reasonText}\n` : `${named} is already ${change.to}${spentText || ': nothing changed'}\n`));
   return ExitCode.Ok;
 }
 

@@ -24,6 +24,7 @@ interface TicketJson {
   closedAt: string | null;
   finishedAt: string | null;
   dueStatus: string | null;
+  lateReason: string | null;
   effort: number | null;
   effortSource: 'spent' | 'points' | 'estimate' | null;
   points: number | null;
@@ -67,7 +68,7 @@ interface TicketsJson {
   };
   plan: { start: string; days: { date: string; hours: number; entries: (TicketIdJson & { hours: number })[] }[] };
   sprints: SprintJson[];
-  warnings: Record<'overdue' | 'noDueDate' | 'noEstimate' | 'lateStart' | 'atRisk', TicketIdJson[]>;
+  warnings: Record<'overdue' | 'noDueDate' | 'noEstimate' | 'lateStart' | 'atRisk' | 'lateWithoutReason', TicketIdJson[]>;
   replan: (TicketIdJson & { id: number; subject: string; dueDate: string; proposedDueDate: string; sharingTickets: TicketIdJson[]; comment: string })[];
   notes: {
     bulkCloses: { count: number; first: string; last: string; tickets: TicketIdJson[] }[];
@@ -184,6 +185,7 @@ test("tickets lists your planned tickets and those done in the period, by progre
     closedAt: null,
     finishedAt: null,
     dueStatus: 'Due today',
+    lateReason: null,
     effort: 3,
     effortSource: 'points',
     points: 3,
@@ -244,6 +246,57 @@ test('tickets takes the finishing day from the story history: the last move into
     [returned.id, doneAfterTest.id, doneWithoutHistory.id, readyForTestWithoutHistory.id, readyForTestNoDueDate.id].sort((a, b) => a - b),
     'only finished tickets have their history read',
   );
+});
+
+test('tickets gives a Late ticket its Late reason: the comment of its finishing move, or one its mover wrote within 10 minutes after; the others are warned', async (t) => {
+  const h = await startHarness(t);
+  const me = h.fake.user.id;
+  const other = h.fake.addUser({ username: 'other' }).id;
+  const alpha = h.fake.addProject({ slug: 'alpha', name: 'Alpha', members: [me, other] });
+  const late = (subject: string) => addStory(h.fake, alpha.id, subject, { status_name: 'Ready for test', due_date: '2026-11-17' });
+  const withReason = late('reason with the move');
+  h.fake.addStatusChange(withReason, { at: '2026-11-18T03:00:00Z', from: 'In progress', to: 'Ready for test', comment: 'Chờ API bên đối tác' });
+  const commentedAfter = late('commented 10 minutes after');
+  h.fake.addStatusChange(commentedAfter, { at: '2026-11-18T03:00:00Z', from: 'In progress', to: 'Ready for test' });
+  h.fake.addHistory(commentedAfter, { at: '2026-11-18T03:10:00Z', comment: 'Đợi môi trường UAT' });
+  const commentedTooLate = late('commented 11 minutes after');
+  h.fake.addStatusChange(commentedTooLate, { at: '2026-11-18T03:00:00Z', from: 'In progress', to: 'Ready for test' });
+  h.fake.addHistory(commentedTooLate, { at: '2026-11-18T03:11:00Z', comment: 'Đợi môi trường UAT' });
+  const commentedByOther = late('commented by someone else');
+  h.fake.addStatusChange(commentedByOther, { at: '2026-11-18T03:00:00Z', from: 'In progress', to: 'Ready for test' });
+  h.fake.addHistory(commentedByOther, { at: '2026-11-18T03:01:00Z', comment: 'QA ghi chú', user: other });
+  // The reason of an earlier finishing move does not cover the later one.
+  const finishedAgain = late('finished again without a reason');
+  h.fake.addStatusChange(finishedAgain, { at: '2026-11-18T03:00:00Z', from: 'In progress', to: 'Ready for test', comment: 'Chờ API' });
+  h.fake.addStatusChange(finishedAgain, { at: '2026-11-18T05:00:00Z', from: 'Ready for test', to: 'In progress' });
+  h.fake.addStatusChange(finishedAgain, { at: '2026-11-19T02:00:00Z', from: 'In progress', to: 'Ready for test' });
+  // Ready for test → Done keeps the finishing move: its reason still counts.
+  const doneLater = addStory(h.fake, alpha.id, 'done after a late finish', { finish_date: '2026-11-19T02:30:00Z', due_date: '2026-11-17' });
+  h.fake.addStatusChange(doneLater, { at: '2026-11-18T03:00:00Z', from: 'In progress', to: 'Ready for test', comment: 'Chờ dữ liệu mẫu' });
+  h.fake.addStatusChange(doneLater, { at: '2026-11-19T02:30:00Z', from: 'Ready for test', to: 'Done' });
+  const onTime = addStory(h.fake, alpha.id, 'on time, no comment', { status_name: 'Ready for test', due_date: '2026-11-18' });
+  h.fake.addStatusChange(onTime, { at: '2026-11-18T03:00:00Z', from: 'In progress', to: 'Ready for test' });
+
+  const result = await h.taigent(['tickets', ...RANGE, '--json'], { env: ENV });
+
+  assert.equal(result.code, 0, result.stderr);
+  const report = result.json<TicketsJson>();
+  const reasons = Object.fromEntries(report.tickets.map((ticket) => [ticket.subject, [ticket.dueStatus, ticket.lateReason]]));
+  assert.deepEqual(reasons, {
+    'reason with the move': ['Late', 'Chờ API bên đối tác'],
+    'commented 10 minutes after': ['Late', 'Đợi môi trường UAT'],
+    'commented 11 minutes after': ['Late', null],
+    'commented by someone else': ['Late', null],
+    'finished again without a reason': ['Late', null],
+    'done after a late finish': ['Late', 'Chờ dữ liệu mẫu'],
+    'on time, no comment': ['On time', null],
+  });
+  assert.deepEqual(report.warnings.lateWithoutReason, [commentedTooLate, commentedByOther, finishedAgain].map((story) => id(story)));
+
+  const text = await h.taigent(['tickets', ...RANGE], { env: ENV });
+  assert.equal(text.code, 0, text.stderr);
+  assert.match(text.stdout, new RegExp(`  #${withReason.ref}  Ready for test  Late  .*reason with the move  \\(late reason: Chờ API bên đối tác\\)\\n`));
+  assert.ok(text.stdout.includes(`  Late without reason: ${[commentedTooLate, commentedByOther, finishedAgain].map((story) => `alpha#${story.ref}`).join(', ')}\n`), text.stdout);
 });
 
 test('tickets takes a Done story moving to Done from its history: one that Taiga kept closed since an earlier period is a ticket of the period it moved again', async (t) => {

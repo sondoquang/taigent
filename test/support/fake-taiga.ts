@@ -494,12 +494,12 @@ export interface FakeTaiga {
   editItem<T extends FakeItem>(item: T, changes: Partial<Omit<T, 'id' | 'ref' | 'version' | 'project'>>): void;
   /**
    * Records a change in the history of a user story, task or issue (`GET /history/{userstory|task|issue}/{id}`), made
-   * by the default user at `at`. The item's `modified_date` moves to `at` when that is later; nothing else changes:
-   * set the fields of the item's current state yourself.
+   * by `user` (default: the default user) at `at`. The item's `modified_date` moves to `at` when that is later; nothing
+   * else changes: set the fields of the item's current state yourself.
    */
-  addHistory(item: FakeHistoryItem, change: { at: string; diff?: FakeHistoryEntry['diff']; values?: FakeHistoryEntry['values']; comment?: string }): FakeHistoryEntry;
-  /** `addHistory` of a status change, by the names of statuses of the item's project (`from` null: none). */
-  addStatusChange(item: FakeHistoryItem, change: { at: string; from: string | null; to: string }): FakeHistoryEntry;
+  addHistory(item: FakeHistoryItem, change: { at: string; diff?: FakeHistoryEntry['diff']; values?: FakeHistoryEntry['values']; comment?: string; user?: number }): FakeHistoryEntry;
+  /** `addHistory` of a status change, by the names of statuses of the item's project (`from` null: none), with the comment saved with it. */
+  addStatusChange(item: FakeHistoryItem, change: { at: string; from: string | null; to: string; comment?: string; user?: number }): FakeHistoryEntry;
   /** `addHistory` of a sprint change (`null`: in no sprint). */
   addMilestoneChange(item: FakeHistoryItem, change: { at: string; from: FakeMilestone | null; to: FakeMilestone | null }): FakeHistoryEntry;
   /** `addHistory` of a description edit. */
@@ -1491,12 +1491,12 @@ export async function startFakeTaiga(): Promise<FakeTaiga> {
     throw new Error('fake taiga: addHistory takes a user story, task or issue of the fake');
   }
 
-  function addHistory(item: FakeHistoryItem, change: { at: string; diff?: FakeHistoryEntry['diff']; values?: FakeHistoryEntry['values']; comment?: string }): FakeHistoryEntry {
+  function addHistory(item: FakeHistoryItem, change: { at: string; diff?: FakeHistoryEntry['diff']; values?: FakeHistoryEntry['values']; comment?: string; user?: number }): FakeHistoryEntry {
     const entry: FakeHistoryEntry = {
       id: randomUUID(),
       kind: historyKind(item),
       item: item.id,
-      user: user.id,
+      user: change.user ?? user.id,
       created_at: change.at,
       diff: change.diff ?? {},
       values: change.values ?? {},
@@ -1507,7 +1507,7 @@ export async function startFakeTaiga(): Promise<FakeTaiga> {
     return entry;
   }
 
-  function addStatusChange(item: FakeHistoryItem, change: { at: string; from: string | null; to: string }): FakeHistoryEntry {
+  function addStatusChange(item: FakeHistoryItem, change: { at: string; from: string | null; to: string; comment?: string; user?: number }): FakeHistoryEntry {
     const kind = historyKind(item);
     const statuses: { id: number; project: number; name: string }[] =
       kind === 'userstory' ? state.storyStatuses : kind === 'task' ? state.taskStatuses : state.issueStatuses;
@@ -1520,7 +1520,7 @@ export async function startFakeTaiga(): Promise<FakeTaiga> {
     const from = byName(change.from);
     const to = byName(change.to)!;
     const names = Object.fromEntries([from, to].filter((s) => s !== null).map((s) => [String(s.id), s.name]));
-    return addHistory(item, { at: change.at, diff: { status: [from?.id ?? null, to.id] }, values: { status: names } });
+    return addHistory(item, { at: change.at, diff: { status: [from?.id ?? null, to.id] }, values: { status: names }, comment: change.comment, user: change.user });
   }
 
   function addMilestoneChange(item: FakeHistoryItem, change: { at: string; from: FakeMilestone | null; to: FakeMilestone | null }): FakeHistoryEntry {

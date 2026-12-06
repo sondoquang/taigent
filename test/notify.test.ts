@@ -127,6 +127,13 @@ test('notify eod sends nothing when no unfinished planned ticket is due by today
 test('notify week --dry-run prints the whole plan and every warning without any Telegram setup', async (t) => {
   const h = await startHarness(t);
   const tickets = seed(h.fake);
+  const closedLate = Object.assign(h.fake.addUserStory({ project: tickets.overdue.project, subject: 'closed late' }), {
+    assigned_users: [h.fake.user.id],
+    is_closed: true,
+    finish_date: '2026-11-19T01:30:00Z',
+    due_date: '2026-11-18',
+    total_points: 1,
+  });
 
   const result = await h.taigent(['notify', 'week', '--dry-run', '--json'], { env: { TZ, TAIGENT_NOW: NOW, TELEGRAM_STATE_DIR: join(h.cwd, 'nothing-here') } });
 
@@ -137,11 +144,12 @@ test('notify week --dry-run prints the whole plan and every warning without any 
   assert.deepEqual(out.range, { from: '2026-11-16', to: '2026-11-22' });
   const [o, d, s, p, n] = [tickets.overdue, tickets.dueToday, tickets.startToday, tickets.noPoints, tickets.noDueDate].map((story) => story.ref);
   assert.deepEqual(out.text.split('\n\n'), [
-    '📅 Tuần 16/11 – 22/11/2026 · taigent-bot\nChưa xong 5 ticket (Ready 3, In progress 2), chờ test 1, đã Done 1.',
+    '📅 Tuần 16/11 – 22/11/2026 · taigent-bot\nChưa xong 5 ticket (Ready 3, In progress 2), chờ test 1, đã Done 2.',
     `Kế hoạch (từ 19/11):\n• T5 19/11 — 8h: #${o} (2h), #${d} (3h), #${s} (3h)\n• T6 20/11 — 7h: #${s} (7h)`,
     `Quá hạn (1):\n• #${o} overdue — Ready · Overdue · hạn 18/11 (alpha)`,
     `Chưa có hạn (1):\n• #${n} no due date — In progress · No due date · chưa có hạn (alpha)`,
     `Chưa có point hay Estimate (1):\n• #${p} no points — Ready · On track · hạn 31/12 (alpha)`,
+    `Xong trễ hạn mà không ghi lý do (1):\n• #${closedLate.ref} closed late — Done · Late · hạn 18/11 (alpha)`,
     `Đã tới ngày phải bắt đầu mà còn Ready (2):\n• #${o} overdue — Ready · Overdue · hạn 18/11 (alpha) · bắt đầu muộn nhất 18/11\n• #${s} start today — Ready · On track · hạn 20/11 (alpha) · bắt đầu muộn nhất 19/11`,
     `Có nguy cơ trễ hạn (1):\n• #${o} overdue — Ready · Overdue · hạn 18/11 (alpha) · dự kiến xong 19/11, chung ngày với #${d}, #${s}`,
   ]);
