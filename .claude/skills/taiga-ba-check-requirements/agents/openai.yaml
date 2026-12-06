@@ -1,0 +1,5 @@
+interface:
+  display_name: "BA Check Requirements"
+  short_description: "Verify and validate requirements"
+policy:
+  allow_implicit_invocation: true

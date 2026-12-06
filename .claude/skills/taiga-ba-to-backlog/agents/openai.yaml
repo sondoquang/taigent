@@ -1,0 +1,5 @@
+interface:
+  display_name: "BA To Backlog"
+  short_description: "Story map, backlog and trace"
+policy:
+  allow_implicit_invocation: true

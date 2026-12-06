@@ -1,0 +1,5 @@
+interface:
+  display_name: "BA Elicit"
+  short_description: "Plan sessions; notes to draft requirements"
+policy:
+  allow_implicit_invocation: true

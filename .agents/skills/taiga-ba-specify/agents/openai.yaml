@@ -1,0 +1,5 @@
+interface:
+  display_name: "BA Specify"
+  short_description: "Requirements wording, acceptance, SRS"
+policy:
+  allow_implicit_invocation: true

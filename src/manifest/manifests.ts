@@ -10,12 +10,14 @@ import { BACKLOG_FILE, loadBacklog, type Backlog } from './backlog.ts';
 import { DOCS_FILE, loadDocs, type Docs } from './docs.ts';
 import { ManifestError, type ManifestIssue } from './errors.ts';
 import { loadProject, PROJECT_FILE, type ProjectManifest } from './project.ts';
+import { loadRequirements, REQUIREMENTS_FILE, type Requirements } from './requirements.ts';
 
 /** Validated manifests of one project; a kind is absent when its file does not exist or is invalid. */
 export interface Manifests {
   project?: ProjectManifest;
   backlog?: Backlog;
   docs?: Docs;
+  requirements?: Requirements;
 }
 
 export type ManifestKind = keyof Manifests;
@@ -42,6 +44,7 @@ export const MANIFESTS: readonly AnyManifestEntry[] = [
   { kind: 'project', file: PROJECT_FILE, load: (path, context) => loadProject(path, context.slug) },
   { kind: 'backlog', file: BACKLOG_FILE, load: (path) => loadBacklog(path) },
   { kind: 'docs', file: DOCS_FILE, load: (path, context) => loadDocs(path, context) },
+  { kind: 'requirements', file: REQUIREMENTS_FILE, load: (path, context) => loadRequirements(path, context) },
 ];
 
 export interface LoadedProject {

@@ -73,6 +73,8 @@ One directory per Taiga project, named by its slug, committed to git:
 taiga/<slug>/
   backlog.yaml   # desired epics → stories → tasks, and issues
   docs.yaml      # wiki pages + attachments (optional)
+  requirements.yaml  # the BA's requirements catalogue, see Requirements (optional)
+  analysis/      # the BA's Markdown artifacts (docs/ba/workflow.md; not read by the CLI)
   review.yaml    # verdicts and comments of the BA/PO review, see Review (optional; commit it)
   state.json     # written by apply: key → Taiga id/ref/version and baseline (commit it)
   snapshot.json  # written by snapshot: the backlog as Taiga holds it (git-ignored, never commit it)
@@ -403,6 +405,8 @@ command prints the same operations, writes nothing and exits 2 when there are ch
   review; offline. See [Review](#review).
 - `taigent review approve|request-changes|comment|resolve --project <slug> <key> … [--json]`: records a verdict, a
   review comment or a resolved comment with its reply in `review.yaml`; offline. See [Review](#review).
+- `taigent trace --project <slug> [--json]`: the requirements traceability of `requirements.yaml`: matrix, coverage
+  gaps, open questions, pending change requests and wording findings; offline. See [Trace](#trace).
 - `taigent plan --project <slug> [--json]`: reads Taiga, prints the operations `apply` would run, the blocked items
   (see [Baseline and remote edits](#baseline-and-remote-edits); exit 6 when any) and the orphans. Never writes.
 - `taigent apply --project <slug> --yes [--json]`: runs the plan in order, writing `state.json` after each
@@ -594,6 +598,90 @@ comments `review` writes have `by: reviewer` (the field is required). Exit 0 and
 renamed), a comment id the item lacks, a missing or unknown subcommand, a malformed key, text after `approve`, or a
 missing text (`comment`) or reply (`resolve`). Exit 4: a manifest or `review.yaml` is invalid, as for `preview`. Run
 `taigent validate --project <slug>` afterwards.
+
+## Requirements
+
+`taiga/<slug>/requirements.yaml` is the Business Analyst's requirements catalogue, written by the `taiga-ba-*` skills
+([`docs/ba/workflow.md`](ba/workflow.md)). `validate` checks it offline, with the other manifests; `trace` reports on
+it. Every list is optional; unknown fields are `known-field` issues.
+
+```yaml
+stakeholders:
+  - id: SH-PO                 # SH-<NAME>: uppercase letters/digits/dashes (rule id-format); ids unique in the file (id-unique)
+    name: Lan                 # required
+    role: Product Owner       # optional
+    influence: high           # optional: low | medium | high (rule value)
+    interest: high            # optional: low | medium | high
+requirements:
+  - id: FR-1                  # <TYPE>-<n>[.<n>…]: BR business, SR stakeholder, FR functional, NFR non-functional,
+                              # TR transition, RULE business rule, CON constraint; FR-1.2 is decomposed from FR-1
+    statement: The system shall let a member log in with email and password.   # required
+    rationale: Members order again without calling.                          # optional
+    source: [SH-PO, analysis/elicitation/2026-12-01-kickoff.md#L14]          # optional; an SH- entry names a stakeholder
+    priority: must            # optional: must | should | could | wont
+    status: approved          # required: draft | proposed | approved | deferred | rejected
+    approved_by: SH-PO        # exactly when status is approved (rule approval)
+    acceptance: A member with a valid password reaches the orders page.     # optional
+    derives_from: [BR-1]      # optional: parent requirements
+    depends_on: []            # optional: requirements that must exist first
+    trace: [AUTH-LOGIN]       # optional: keys of backlog.yaml (epic, story, task or issue) that realise it
+questions:
+  - id: Q-1
+    text: How long does a reset link stay valid?   # required
+    ask: SH-OPS               # optional: the stakeholder who can answer
+    affects: [FR-2]           # optional: requirement ids
+    status: open              # required: open | answered
+    answer: 24 hours.         # required when answered (rule answer)
+changes:
+  - id: CR-1
+    summary: Log in with Google as well   # required
+    requested_by: SH-PO       # optional
+    affects: [FR-1]           # optional: requirement ids
+    impact: One more story under AUTH.    # optional
+    status: proposed          # required: proposed | approved | rejected | implemented
+    decided_by: SH-PO         # required once approved, rejected or implemented; absent while proposed (rule decision)
+decisions:
+  - id: D-1
+    gate: baseline            # optional: scope | governance | elicitation | baseline | ready | change | signoff
+    decision: Baseline v1 for sprint 1.   # required
+    by: SH-PO                 # required: the stakeholder who decided
+    on: 2026-12-05            # required: YYYY-MM-DD (rule day)
+    affects: [FR-1, CR-1]     # optional: requirement, question or change request ids
+```
+
+References are checked once every id is known: a stakeholder id in `source`, `approved_by`, `ask`, `requested_by`,
+`decided_by` or `by` must be in `stakeholders` (rule `stakeholder-reference`); `derives_from`, `depends_on` and
+`affects` must name requirements (or, for a decision, questions and change requests too) of the file, never the
+requirement itself (`requirement-reference`); a `trace` key must be in `backlog.yaml` (`key-reference`; skipped while
+`backlog.yaml` is invalid, an error for every key when there is none).
+
+## Trace
+
+`taigent trace --project <slug> [--json]` reports, offline, on `requirements.yaml` (required: exit 4 `file-exists`
+without it), `backlog.yaml` (optional) and `state.json` (the Taiga refs of applied items). Exit 0; exit 4 when a
+manifest is invalid, as for `validate`.
+
+- **Matrix** (`requirements`): every requirement with its type (from the id prefix), status, priority, statement, the
+  backlog items it traces to (`key`, `type`, `subject`, `ref` once on Taiga) and `covered`: `trace` (it traces to a
+  backlog item), `derived` (a requirement derived from it is covered, transitively) or `null`.
+- **Active** requirements are those in `draft`, `proposed` or `approved`; the lists below look only at them.
+- `uncovered`: active requirements not covered, by priority (`must` first, none last), then id.
+- `untracedStories`: stories no active requirement traces to, neither the story, its epic nor one of its tasks
+  (`key`, `subject`, `epic`).
+- `unapproved`: `draft` or `proposed` requirements already traced to backlog items: work planned before approval.
+- `openQuestions`: open questions with the backlog items of the requirements they affect.
+- `pendingChanges`: change requests `proposed`, or `approved` and not `implemented`, with `impacted` (the affected
+  requirements and every active requirement derived from them) and the backlog items those trace to.
+- `findings` (`id`, `rule`, `message`), on each active requirement's wording, from the public INCOSE *Guide to Writing
+  Requirements* rules and IREB CPRE criteria ([`docs/ba/quality.md`](ba/quality.md)): `vague-term` (a vague,
+  escape, open-ended or subjective term of an English and Vietnamese list, in the statement or the acceptance),
+  `compound` (more than one modal verb: shall, must, should, will, phải, cần), `no-acceptance` (an `FR`, `NFR` or
+  `RULE` past `draft` without acceptance), `unmeasured-nfr` (an `NFR` with no number in its statement or acceptance),
+  `no-source`.
+- `summary`: the counts of each, with `requirements`, `active` and `covered`.
+
+The text form prints the summary line, the matrix (`id | status | priority | items`, `KEY #ref` for items on Taiga)
+and each non-empty list.
 
 ## Bootstrap
 
@@ -1874,8 +1962,19 @@ offline and need no `TAIGA_*` variable. `skills check --json` prints
 | `taiga-my-tickets` | Model or user | Read-only report of your tickets: in one Scrum project, its current sprint (or the sprint named) with `--project --sprint`; otherwise a period (the current week, Monday to Sunday, by default), split into Kanban and Scrum projects when both are in it, the Scrum ones kept to their current sprint (`--sprint current`) unless a past period is named. `taigent tickets --json` is the only shell command it runs. The report is laid out as header, summary by progress group and due status, finished by day, plan by day, by project, sprint work, warnings, re-plan proposal (nothing written until approved, and how to approve it), notes (bulk closes, missing effort), in the user's language |
 | `taiga-update-ticket` | Model or user (`policy.allow_implicit_invocation: true`) | Finds the tickets a request names (`taigent tickets --json`; "close them"/"đóng hết" = the end-of-day reminder's list), then `taigent status` / `taigent comment` per ticket, at once (close = `Ready for test`; `Done` only on explicit request with confirmation the tickets were tested); "approve the re-plan"/"duyệt re-plan" = one `taigent due --project <p> <ref> <proposedDueDate> -- <comment>` per `replan` entry, rebuilt from `taigent tickets --json`; reports each outcome |
 | `taiga-dashboard` | Model or user (`policy.allow_implicit_invocation: true`) | Read-only **Dashboard** of one project for the user's **Role** (Developer, Product Owner or Business Analyst; asked when the request names none, never stored): `taigent metrics --json`, the one shell command it runs, with that role's metrics first, in glossary terms and the user's language |
+| `taiga-ba-discover` | Model or user (`policy.allow_implicit_invocation: true`) | BA kick-off: problem, current state, objectives with KPIs, scope, risks, stakeholders, governance, BA approach → `analysis/brief.md`, `glossary.md`, stakeholders and `BR-n` in `requirements.yaml`; records the `scope`/`governance` decisions the user reports. `taigent validate`, `trace`. Writes files only |
+| `taiga-ba-elicit` | Model or user (as above) | Prepares a session (plan, questions per stakeholder) or processes notes, transcripts, emails, documents into numbered notes, `draft` requirements citing note lines, rules, questions and glossary terms; `elicitation` decision on the user's word. Writes files only |
+| `taiga-ba-model` | Model or user (as above) | Context, process (as-is / to-be), use case, domain, state and decision-table models in Mermaid (`analysis/models/`); each gap becomes a requirement, rule or question. Writes files only |
+| `taiga-ba-specify` | Model or user (as above) | Words requirements by `docs/ba/quality.md` (one thought, acceptance, measurable NFR, parent, source), `draft` → `proposed`, fixes `taigent trace` findings, renders `analysis/srs.md`. Writes files only |
+| `taiga-ba-check-requirements` | Model or user (as above) | Verification and validation: `taigent validate`, `trace --json`, `preview`, then every checklist of `docs/ba/quality.md` on each requirement and the set, and coverage of the objectives → `analysis/reviews/<date>-verification.md`. Changes no requirement |
+| `taiga-ba-prioritize` | Model or user (as above) | MoSCoW (or value/effort, Kano) proposal with reasons and the Must effort share → records only the priorities, approvals (`approved_by`) and `baseline` decision the user reports. Writes files only |
+| `taiga-ba-to-backlog` | Model or user (as above) | Story map (`analysis/story-map.md`) → `taiga-plan-backlog` (scenarios from the acceptance examples, `# FR-n` above each story, `spec:` to `srs.md#<id>`) → `trace` keys in `requirements.yaml` → `taigent trace` until no approved `must`/`should` is uncovered. Writes files only; review and apply follow |
+| `taiga-ba-refine` | Model or user (as above) | The next sprint's or board's stories (Taiga MCP read tools, `taigent snapshot`): Example Map, INVEST, Definition of Ready, splits → `analysis/refinement/<date>.md`; accepted changes through `taiga-plan-backlog`; the `ready` vote the user reports. Writes files only |
+| `taiga-ba-change-request` | Model or user (as above) | `CR-n`, impact through `taigent trace` (`pendingChanges`) and the items' state and sprint on Taiga, options and recommendation → `analysis/changes/CR-<n>.md`; after the decision the user reports, requirements and backlog (`taiga-plan-backlog`). Writes files only |
+| `taiga-ba-uat` | Model or user (as above) | UAT plan and cases from the scenarios and rules of a release's or sprint's stories, results the testers report, bugs through `taiga-plan-backlog`, gaps as change requests, sign-off, release notes, evaluation against the brief's KPIs. Writes files only |
+| `taiga-ba-daily` | Model or user (as above) | Read-only BA agenda: `taigent validate`, `trace --json`, `metrics --json` (Business Analyst section), `tickets` of today → next workflow step, questions by stakeholder, pending change requests, gaps, items awaiting review |
 
-Their `allowed-tools` pre-approve only `npx taigent validate|preview|plan|apply|bootstrap|upload|tickets|status|comment|due|snapshot|adopt|pull|metrics`
+Their `allowed-tools` pre-approve only `npx taigent validate|preview|plan|apply|bootstrap|upload|tickets|status|comment|due|snapshot|adopt|pull|metrics|trace`
 and `npx taigent review approve|request-changes|comment|resolve` (as
 `Bash(...)` and, for Claude Code's Windows PowerShell tool, `PowerShell(...)` rules), Taiga MCP read tools, `gh issue view`
 and `Skill(...)` of another Taigent skill (`prd-to-taiga` reads the PRD issue and runs `taiga-plan-backlog`); every
@@ -2100,7 +2199,7 @@ skill checks all of it and names each fix.
 | Module | File | Role |
 |---|---|---|
 | CLI | `src/cli.ts` | argv parsing, wiring, output, exit codes (`src/exit-codes.ts`); one review gate (`reviewGate`) and one text form for every plan and report |
-| Manifest | `src/manifest/` | `loadManifests`/`MANIFESTS` registry (`manifests.ts`), `loadBacklog` (and `checkBacklog(doc, path)`, the same rules on an already parsed document), `loadDocs`, conventions rules (`conventions.ts`), `readManifestYaml`, `projectLayout`, `readState`/`writeState`, `ManifestError` |
+| Manifest | `src/manifest/` | `loadManifests`/`MANIFESTS` registry (`manifests.ts`), `loadBacklog` (and `checkBacklog(doc, path)`, the same rules on an already parsed document), `loadDocs`, `loadRequirements` (and `checkRequirements`; `requirements.ts`: the id prefixes and types, statuses, gates, `traceableKeys`), conventions rules (`conventions.ts`), `readManifestYaml`, `projectLayout`, `readState`/`writeState`, `ManifestError` |
 | Items | `src/items.ts` | `ITEM_TYPES`/`ItemType` (`epic`, `story`, `task`, `issue`): the one item vocabulary outside the client; `ISSUE_VALUE_FIELDS` (`type`, `severity`, `priority`) |
 | Secrets | `src/secrets.ts` | `Secrets` (`add`, `redact`): what no output may show, shared by the CLI (environment, typed password), the client and the stored login (tokens) and the MCP proxy |
 | Login | `src/login.ts`, `src/prompt.ts` | `storeLogin`, `removeLogin`, `StoredSession` (a `TaigaAuthorizer`: the stored token, renewed under `login.lock`), `configDir`, the credential stores (`@napi-rs/keyring`, or a 0600 file); terminal-only prompts |
@@ -2114,6 +2213,7 @@ skill checks all of it and names each fix.
 | Pull | `src/pull.ts` | `pullItems(layout, backlog, planned, { key?, keepManifest, baseDigest })` → `PullReport` (writes `backlog.yaml` through `saveItems`, refused when it changed since `baseDigest`, read before Taiga, and the baselines of `state.json`, never Taiga), `PullError` (exit 4, kind `pull`), `PullKeyError` and `ManifestChangedError` (exit 2): the `pull` command |
 | Story template | `src/story-template.ts` | pure `storyDescription(story)`: the description apply writes for a story, shared by the planner and `preview`; pure `parseStoryDescription(text, format)`, its inverse for `pull` (undefined unless the parse renders `text` again exactly) |
 | Review | `src/review.ts` | `loadReview(path)`/`saveReview`, pure `setVerdict`/`addComment`/`resolveComment`, `recordReview(dir, slug, action)` (the `review` command: the one way the CLI writes `review.yaml`), `itemDigest`, `buildPreview(dir, slug)` → `Preview` (epic tree + `issues`, with the adopt and remote badges of `snapshot.json`; review entries of keys the backlog lacks in `summary.unknownReviewKeys`), `previewItems(preview)` (every item in manifest order; also the metrics' awaiting review and pending clarification), `renderPreviewMarkdown`: the offline `preview` command |
+| Trace | `src/trace.ts` | pure `buildTrace(slug, requirements, backlog?, refs)` → `TraceReport` (matrix, `uncovered`, `untracedStories`, `unapproved`, `openQuestions`, `pendingChanges`, `findings`), `requirementFindings`, `vagueTerms` (`VAGUE_TERMS`, English and Vietnamese), `formatTraceText`: the offline `trace` command |
 | Backlog write | `src/backlog-write.ts` | how `adopt` and `pull` write `backlog.yaml`: `readBacklogFile(dir)` → `{ file, text, digest }` (SHA-256 of the file); `saveItem(dir, { baseDigest, edit?, item })` adds an epic/story/task/issue, or with `edit: true` edits the item `item.key` of its type (`item` = `{ type, key, parent?, fields }`, no `parent` for an issue, whose `fields` add `type`/`severity`/`priority`; a new parent moves the item with its children; a story's `useCase`/`scenarios` replace `acceptance_criteria` and the reverse); `saveItems(dir, { baseDigest, items: [{ edit?, item }] })` does the same for several items in one write, none when one is invalid (`paths`; `pull` uses it). Every write returns `SaveResult`: `saved` (new `digest`), `conflict` (backlog.yaml no longer has the digest given; `current` is the file now, nothing written) or `invalid` (`issues` with `path` + `rule`: the `checkBacklog` issues under a written item only, `key-unique` (`checkKey`, on a written item's key, issues included), `key-reference` for a missing item or parent). Writes go through yaml's Document API, so comments, order, quoting, flow style and line ends of untouched nodes stay; the writes of one process run one at a time (a digest check and its write never interleave), each atomic. review.yaml is never touched: an edited item's verdict turns stale through its digest. Where each item type sits and its field order is the `KINDS` table |
 | Files | `src/files.ts` | `sha256(text)` (the digest a backlog write is checked against) and `writeAtomic(path, content)` / `temporaryPath(path)` (a unique `.<name>.<uuid>.tmp` beside the file, renamed over it): shared by the backlog writes, `saveReview`, `snapshot`, the metrics history cache and setup (e.g. `~/.claude.json`, which Claude Code rewrites while it runs) |
 | Executor | `src/executor.ts` | `executePlan({ plan, baselines }, client, statePath, customAttributes)`, `describeAppliedOperation` |

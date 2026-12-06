@@ -1,0 +1,5 @@
+interface:
+  display_name: "BA Prioritize"
+  short_description: "MoSCoW proposal; record approvals"
+policy:
+  allow_implicit_invocation: true

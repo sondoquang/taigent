@@ -1,8 +1,56 @@
 # Taigent
 
-Taigent turns a project's plans into Taiga epics, stories and tasks, and reports on the work tracked there.
+Taigent turns a project's analysis and plans into Taiga epics, stories and tasks, and reports on the work tracked there.
 
 ## Language
+
+### Analysing requirements
+
+**Requirements catalogue**:
+The project's `requirements.yaml`: its stakeholders, requirements, open questions, change requests and decisions, kept by the Business Analyst.
+_Avoid_: Requirements document (the specification is rendered from the catalogue), backlog (the backlog holds stories, not requirements)
+
+**Requirement**:
+A need or condition the solution must meet, with a stable id whose prefix gives its type: business, stakeholder, functional, non-functional, transition, business rule or constraint. A user story realises one or more requirements; it is not one.
+_Avoid_: Feature, ticket, story
+
+**Stakeholder**:
+A person or group affected by the project or deciding about it, named in the catalogue; approvals and decisions name one.
+_Avoid_: User (a user is one kind of stakeholder)
+
+**Active requirement**:
+A requirement in draft, proposed or approved. A deferred or rejected requirement is out of play.
+
+**Trace**:
+The backlog items a requirement names as realising it. Traceability also runs upward, through the requirement it derives from, and backward, to its source.
+_Avoid_: Link (reserved for an epic's stories)
+
+**Covered requirement**:
+An active requirement traced to at least one backlog item, or one a covered requirement derives from.
+_Avoid_: Done requirement (coverage says nothing about the work's status on Taiga)
+
+**Planned before approval**:
+A draft or proposed requirement already traced to backlog items.
+
+**Open question**:
+Something nobody has stated yet that a requirement needs, with the stakeholder who can answer it; never written as an assumption.
+_Avoid_: TBD, assumption
+
+**Change request**:
+A requested change to requirements already proposed or approved, assessed for impact through the trace before a stakeholder decides it.
+_Avoid_: New requirement (a change request may also remove or alter one)
+
+**Decision**:
+What a named stakeholder decided on a given day, such as passing a gate, resolving a conflict or setting priorities. An agent records it only on that stakeholder's stated word.
+_Avoid_: Approval (an approval is one kind of decision)
+
+**Gate**:
+A point in the BA workflow where a stakeholder must decide before the work goes on: scope, governance, elicitation, baseline, ready, change, sign-off.
+_Avoid_: Review (reserved for the BA/PO's check of backlog items)
+
+**Quality finding**:
+A problem in a requirement's wording found by `taigent trace` or a verification: a vague term, more than one requirement in one, no acceptance, an unmeasured non-functional requirement, no source.
+_Avoid_: Review comment (reserved for backlog items)
 
 ### Planning the backlog
 

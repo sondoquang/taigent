@@ -1,0 +1,5 @@
+interface:
+  display_name: "BA Change Request"
+  short_description: "Impact analysis and change decisions"
+policy:
+  allow_implicit_invocation: true

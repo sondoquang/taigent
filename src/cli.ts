@@ -64,6 +64,7 @@ import { compareSkills, SKILLS_SOURCE, SKILLS_TARGET, SkillsSourceMissingError, 
 import { TaigaAuthError, type TaigaAuthorizer, TaigaClient, TaigaConflictError, TaigaError } from './taiga/client.ts';
 import { commentTicket, parseRef, setTicketDueDate, setTicketStatus, TicketError } from './ticket.ts';
 import { CURRENT_SPRINT, dayRange, formatTicketsText, type NewWorkRequest, parseNewWork, readTickets, SprintNotFoundError } from './tickets.ts';
+import { buildTrace, formatTraceText } from './trace.ts';
 import { describeUploadOperation, executeUpload, planUpload, readUploadRemote, UploadTooLargeError } from './upload.ts';
 
 const USAGE = `Usage: taigent <command> [--project <slug>] [options]
@@ -84,6 +85,10 @@ Commands:
             offline: \`approve <key>\` and \`request-changes <key> [-- <comment>]\` set the verdict on the item's
             current digest; \`comment <key> -- <text>\` adds a review comment, verdict unchanged;
             \`resolve <key> <comment-id> -- <reply>\` marks that comment resolved with your reply
+  trace     The requirements traceability of --project, offline: each requirement of requirements.yaml with the
+            backlog items it traces to (and their Taiga refs from state.json), the active requirements no backlog item
+            covers, stories no requirement traces to, requirements planned before approval, open questions and pending
+            change requests with the items they touch, and quality findings on each requirement's wording
   bootstrap Create or complete the Taiga project declared in project.yaml (requires --yes)
   plan      Show what apply would change on Taiga (exit 3 when there are changes)
   apply     Apply the manifest to Taiga (requires --yes)
@@ -191,7 +196,7 @@ Exit codes: 0 ok/no changes, 1 internal error, 2 usage/config error (incl. chang
             changes, 4 manifest invalid (pull: Taiga's values do not fit the manifest), 5 Taiga/network error (setup:
             login or MCP check), 6 plan/apply has blocked items`;
 
-const COMMANDS = ['setup', 'validate', 'preview', 'review', 'bootstrap', 'plan', 'apply', 'adopt', 'pull', 'upload', 'tickets', 'projects', 'report', 'snapshot', 'metrics', 'sprint', 'status', 'comment', 'due', 'notify', 'skills', 'login', 'logout', 'whoami', 'mcp'] as const;
+const COMMANDS = ['setup', 'validate', 'preview', 'review', 'trace', 'bootstrap', 'plan', 'apply', 'adopt', 'pull', 'upload', 'tickets', 'projects', 'report', 'snapshot', 'metrics', 'sprint', 'status', 'comment', 'due', 'notify', 'skills', 'login', 'logout', 'whoami', 'mcp'] as const;
 /** Commands that work without --project. */
 const PROJECTLESS: readonly Command[] = ['setup', 'validate', 'skills', 'tickets', 'projects', 'notify', 'login', 'logout', 'whoami', 'mcp'];
 
@@ -812,6 +817,19 @@ async function runReview(run: Run): Promise<number> {
     lines.push(`  ${comments.filter((comment) => !comment.resolved).length} open comment(s). Written to ${REVIEW_FILE}; run taigent validate --project ${slug}.`);
     return `${lines.join('\n')}\n`;
   });
+  return ExitCode.Ok;
+}
+
+/** `trace`: the requirements traceability matrix, coverage gaps and quality findings of requirements.yaml. Offline. */
+async function runTrace(run: Run): Promise<number> {
+  const { options, env, cwd } = run;
+  const slug = options.project!;
+  const layout = projectLayout(slug, env, cwd);
+  const { manifests } = await loadManifests(layout.dir, slug, { require: ['requirements'] });
+  const { items } = await readState(layout.state, { id: 0, slug });
+  const refs = Object.fromEntries(Object.entries(items).map(([key, entry]) => [key, entry.ref]));
+  const report = buildTrace(slug, manifests.requirements!, manifests.backlog, refs);
+  emit(run, report, () => formatTraceText(report));
   return ExitCode.Ok;
 }
 
@@ -1436,6 +1454,8 @@ function dispatch(run: Run): Promise<number> {
       return runPreview(run);
     case 'review':
       return runReview(run);
+    case 'trace':
+      return runTrace(run);
     case 'bootstrap':
       return runBootstrap(run);
     case 'upload':

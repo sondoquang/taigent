@@ -1,0 +1,30 @@
+# taiga/<slug>/requirements.yaml: the requirements catalogue (schema: docs/cli.md §Requirements).
+# Checked by `npx taigent validate --project <slug>`; reported on by `npx taigent trace --project <slug>`.
+stakeholders:
+  - id: SH-PO
+    name: <name>
+    role: Product Owner
+    influence: high
+    interest: high
+requirements:
+  - id: BR-1
+    statement: <the outcome the business needs>
+    rationale: <why; the objective in brief.md it serves>
+    source: [SH-PO]
+    priority: must
+    status: draft
+  - id: FR-1
+    statement: The system shall <action> <object> <condition>.
+    source: [SH-PO, analysis/elicitation/<date>-<topic>.md#L3]
+    status: draft
+    acceptance: <how a tester tells it is met>
+    derives_from: [BR-1]
+    trace: []            # backlog keys, written by taiga-ba-to-backlog
+questions:
+  - id: Q-1
+    text: <what nobody has said yet>
+    ask: SH-PO
+    affects: [FR-1]
+    status: open
+changes: []
+decisions: []

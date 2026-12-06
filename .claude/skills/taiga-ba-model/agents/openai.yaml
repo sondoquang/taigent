@@ -1,0 +1,5 @@
+interface:
+  display_name: "BA Model"
+  short_description: "Process, data, state and rule models"
+policy:
+  allow_implicit_invocation: true
