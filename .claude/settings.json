@@ -8,7 +8,17 @@
       "PowerShell(npx taigent tickets *)",
       "PowerShell(npx taigent status *)",
       "PowerShell(npx taigent comment *)",
-      "PowerShell(npx taigent due *)"
+      "PowerShell(npx taigent due *)",
+
+      "Edit(taiga/**/ba/**)",
+      "Bash(npx taigent validate *)",
+      "Bash(npx taigent snapshot *)",
+      "Bash(npx taigent plan *)",
+      "Bash(npx taigent preview *)",
+      "PowerShell(npx taigent validate *)",
+      "PowerShell(npx taigent snapshot *)",
+      "PowerShell(npx taigent plan *)",
+      "PowerShell(npx taigent preview *)"
     ],
     "deny": ["mcp__taiga__authenticate"]
   }

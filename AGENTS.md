@@ -12,6 +12,16 @@ Default canonical labels: `needs-triage`, `needs-info`, `ready-for-agent`, `read
 
 Single-context: one root `GLOSSARY.md` plus `docs/adr/`. See `docs/agents/domain.md`.
 
+### Questions to the user
+
+When a skill puts a round of questions to the user (`grilling` and the skills that run it: `grill-me`, `grill-with-docs`, `triage`, `wayfinder`, `improve-codebase-architecture`), show the round as a popup the user answers by clicking. Never make the user type answers such as `1a, 2b`. The skill files stay as their authors wrote them; this rule changes only how a round is shown.
+
+- Claude Code: `AskUserQuestion`, at most 4 questions per call, so a larger round goes in consecutive calls; `header` at most 12 characters, 2–4 options per question.
+- Oh My Pi: one `ask` call per round, with one radio `<fieldset>` per question (checkboxes when more than one answer is valid).
+- Keep the skill's wording for each question; its choices become the options. Put the recommended answer first, label it `(Recommended)` in Claude Code, preselect it with `checked` in Oh My Pi, and give the reason in its description. A yes/no question becomes the options "Yes" (the recommended answer) and "No".
+- Never add an "Other" option: both tools add a free-text answer.
+- No popup tool (Codex, headless runs, subagents): use the skill's own text format.
+
 ## Taiga setup
 
 Each user logs in once with `npx taigent login`, in their own terminal: it stores a token in the OS credential store, never the password. Never ask for, type or write a Taiga password or token; the `taigent` CLI and the Taiga MCP server (`taigent mcp`, registered in `.mcp.json` and `.codex/config.toml`) both use that login. `TAIGA_*` variables (environment or a git-ignored `.env`) override it, for CI. To check or fix the CLI, the login or the MCP server, or to install Taigent for the user (`taigent setup`) or into another project (`taigent setup --project`), use the `taiga-setup` skill.
