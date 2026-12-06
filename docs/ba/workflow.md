@@ -116,7 +116,7 @@ what they produce.
 | discover | before the first Sprint; again when the Product Goal changes | before the board starts; policies and service level expectation are part of it | once, signed off |
 | elicit, model, specify | continuous, for the items near the top; Sprint Review is a fixed elicitation point | continuous, as items approach the start column | up front, for the whole scope |
 | check, prioritize | before refinement; the PO orders the backlog | at replenishment, within WIP limits | one baseline, signed off |
-| refine | every Sprint, before Sprint Planning (Example Mapping: one story, 25 minutes) | before an item enters the started state (an explicit policy) | not used |
+| refine | every Sprint, before Sprint Planning (Example Mapping: one story, 25 minutes); then `taiga-plan-sprint` puts the ready stories into the sprint | before an item enters the started state (an explicit policy) | not used |
 | change-request | a new or changed backlog item the PO orders; nothing that endangers the Sprint Goal | a new item; policies decide whether it jumps the queue | change control board decides |
 | uat | inside the Sprint, against the Definition of Done | per item at the finish point | one acceptance test phase |
 
