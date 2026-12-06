@@ -40,23 +40,25 @@ function section(title: string, lines: string[]): string[] {
 /**
  * The message of `kind`, in Vietnamese (the team's language), from the report alone, or null when there is nothing to
  * say: `eod` with no unfinished planned ticket due by today.
- * - `week`: the whole plan and every warning.
+ * - `week`: the Period's tickets by progress group, the whole plan and every warning.
  * - `day`: the plan's entries of today, tickets whose latest start day is today, Due today and Overdue.
  * - `eod` (end-of-day reminder): unfinished planned tickets due today or earlier, their re-plan (from a report planned
  *   from the next working day, `readTickets`' `endOfDay`), and how to move them to Ready for test or approve the
  *   re-plan from the chat.
+ * The plan and the day's and end-of-day lists hold every planned ticket, in the period (`tickets`) or not (`outsidePeriod`).
  */
 export function notifyMessage(kind: NotifyKind, report: TicketsReport): string | null {
   const scope = report.project === null ? '' : ` · ${report.project}`;
-  const open = report.tickets.filter((ticket) => !ticket.isFinished);
-  const byId = (id: TicketId) => report.tickets.find((ticket) => isTicket(ticket, id))!;
+  const listedTickets = [...report.tickets, ...report.outsidePeriod];
+  const open = listedTickets.filter((ticket) => !ticket.isFinished);
+  const byId = (id: TicketId) => listedTickets.find((ticket) => isTicket(ticket, id))!;
   const listed = (ids: TicketId[], extra: (ticket: Ticket) => string = () => '') => ids.map(byId).map((ticket) => ticketLine(ticket, extra(ticket)));
   const { warnings } = report;
   if (kind === 'week') {
     const count = report.summary.byProgress;
     const lines = [
       `📅 Tuần ${shortDay(report.range.from)} – ${longDay(report.range.to)} · ${report.user.username}${scope}`,
-      `Chưa xong ${open.length} ticket (Ready ${count.Ready}, In progress ${count['In progress']}), chờ test ${count['Ready for test']}, đã Done ${count.Done}.`,
+      `Chưa xong ${count.Ready + count['In progress']} ticket (Ready ${count.Ready}, In progress ${count['In progress']}), chờ test ${count['Ready for test']}, đã Done ${count.Done}.`,
       '',
     ];
     if (report.plan.days.length === 0) lines.push('Kế hoạch: không còn việc nào để xếp.');
@@ -74,6 +76,7 @@ export function notifyMessage(kind: NotifyKind, report: TicketsReport): string |
       ...section('Chưa có hạn', listed(warnings.noDueDate)),
       ...section('Chưa có point hay Estimate', listed(warnings.noEstimate)),
       ...section('Xong trễ hạn mà không ghi lý do', listed(warnings.lateWithoutReason)),
+      ...section('Hạn nằm ngoài sprint', listed(warnings.dueOutsideSprint)),
       ...section('Đã tới ngày phải bắt đầu mà còn Ready', listed(warnings.lateStart, (ticket) => ` · bắt đầu muộn nhất ${shortDay(ticket.latestStartDay!)}`)),
       ...section('Có nguy cơ trễ hạn', listed(warnings.atRisk, (ticket) => {
         const sharing = ticket.sharingTickets.length === 0 ? '' : `, chung ngày với ${ticket.sharingTickets.map((id) => ticketLabel(id, ticket.project.slug)).join(', ')}`;

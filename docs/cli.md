@@ -1300,12 +1300,13 @@ the user (kind `project`; unlike `report`, which exits 5); exit 4 when `project.
 ## Tickets
 
 `taigent tickets (--from <YYYY-MM-DD> --to <YYYY-MM-DD> | --project <slug> --sprint current|<name>) [--project <slug> | --project-name <text>] [--sprint current] [--eod] [--new <KEY>=<hours>[@<YYYY-MM-DD>]]... [--json]`
-lists the **Period's tickets** (`GLOSSARY.md`) of the user the CLI logs in as: every **Planned ticket** (a user story
-assigned to them in `Ready`, `In progress` or `Ready for test`, whatever its due date) plus the `Done` stories that
-moved to `Done` or were finished between the two days, each with its progress group, **Finishing day** and **Due
-status**, plus the **Plan** of their **Remaining work** on working days, its warnings, the **Re-plan** of the tickets
-**At risk**, and the **Sprint work** of the sprints in those days ([Sprint work](#sprint-work)). Stories in `New` (not
-planned yet) or `Archived` are not tickets, nor are tasks and issues. Read-only: it needs no manifest and writes
+lists the **Period's tickets** (`GLOSSARY.md`) of the user the CLI logs in as ([Which tickets](#which-tickets)): in a
+Kanban project the user stories assigned to them due between the two days, plus the **Carried-over tickets** when the
+period holds today; in a Scrum project its stories in the sprints of the period; each with its progress group,
+**Finishing day** and **Due status**, plus the **Plan** of the **Remaining work** of every **Planned ticket**, its
+warnings, the **Re-plan** of the tickets **At risk**, and the **Sprint work** of the sprints in those days
+([Sprint work](#sprint-work)). Stories in `New` (not planned yet) or `Archived` are not tickets, nor are tasks and
+issues. Read-only: it needs no manifest and writes
 nothing. Days are calendar days in the machine's local time zone (`TZ`), both included. `--project` keeps one project;
 `--project-name <text>` keeps every project the user is a member of whose name contains `<text>`, in any case
 (`--project-name vigo` keeps `Vigo - KMS` and `Vigo-Gateway`, not `SD-AQUA PURE`); with neither, every project the
@@ -1329,12 +1330,11 @@ has no Sprint work, even when sprints are left in it.
 the latest first day on or before today, an open one before a closed one on the same day, then the newest (between
 two sprints, the one that just finished; a long sprint started earlier, such as a "Sprint 0", is not it). `--sprint
 <name>` takes the sprint named `<name>` (trimmed, in any case), in any project, and needs `--project`. There, the
-period is that sprint's days: the project's tickets are its stories in that sprint (the planned ones, and the `Done`
-ones moved to `Done` or finished in the sprint's days), stories in other sprints or in no sprint are left out, and its
-Sprint work is that sprint alone. With `--project`, the report's `range` is the sprint's days and `--from`/`--to` are
+period is that sprint's days: the project's Period's tickets are its stories in that sprint, and its Sprint work is
+that sprint alone. With `--project`, the report's `range` is the sprint's days and `--from`/`--to` are
 not given (giving them is a usage error, exit 2); without `--project`, `--from`/`--to` remain the period of the Kanban
 projects and of `days`, each Scrum project keeps to its current sprint, and a Scrum project with no sprint started yet
-stays on the period with no Sprint work. With `--project`, `--sprint current` on a Kanban project or before any sprint
+keeps to its sprints overlapping the period. With `--project`, `--sprint current` on a Kanban project or before any sprint
 started, or a `<name>` no sprint has, is exit 2 (`error.kind` `sprint`). It reads `GET /milestones?project=<id>` for
 each project in scope, and `GET /projects/<id>` of each project with a sprint started. `selectedSprints` lists the
 sprint chosen in each project (`project`, `id`, `name`, `start`, `finish`, `closed`), by project slug, and `sprint`
@@ -1353,13 +1353,29 @@ in a project that has a task "Spent Time" or "Estimate", for a ticket that lacks
 story (once per task, shared with the sprint work). Status names are matched exactly, as the default template names
 them (`docs/taiga/conventions.md` §7).
 
-A `Done` story is a ticket when it moved to `Done` in the range (`closedAt`) or its finishing day is in the range: one
-tested and closed after the period still counts in the period it was finished. Its move to `Done` is the last status
-change in its history into `Done` from another status, else Taiga's `finish_date`. Taiga's `finish_date` alone is not
-trusted: Taiga counts a story closed while every one of its tasks is closed, whatever the story's status, and keeps its
-first `finish_date` then, so a story closed in July, moved back to `Ready` and closed again in the period still holds
-July. Only a `Done` story whose `finish_date` or `modified_date` is on or after the range's first day has its history
-read; a story moved by dragging on the board while Taiga already counted it closed changes neither, and is missed.
+### Which tickets
+
+In a project with a sprint chosen (`--sprint`), the Period's tickets are its stories in that sprint; in another Scrum
+project, its stories in the sprints whose days overlap the range; either way whatever their status (`Ready` to `Done`)
+or due date, and `warnings.dueOutsideSprint` lists those due before their sprint's first day or after its last. In a
+Kanban project they are the stories in `Ready`, `In progress`, `Ready for test` or `Done` whose due date is in the
+range, whenever they were finished (one finished early or late shows with its finishing day and due status), plus,
+when the range holds today, the **Carried-over tickets** (`GLOSSARY.md`): due before the range and not finished, or
+finished in it. A Kanban story without a due date belongs to no period. `outsidePeriod`, shaped like `tickets` and in
+the same order, holds the tickets the plan and the warnings name, or the user may move, that are not Period's tickets:
+the planned tickets (`Ready`, `In progress`, `Ready for test`) outside the period (the plan holds every one not
+finished, [Plan](#plan)) and, in a Kanban project, the tickets finished in the range without a due date
+(`warnings.noDueDate`).
+
+A `Done` story's move to `Done` (`closedAt`) is the last status change in its history into `Done` from another status,
+else Taiga's `finish_date`. Taiga's `finish_date` alone is not trusted: Taiga counts a story closed while every one of
+its tasks is closed, whatever the story's status, and keeps its first `finish_date` then, so a story closed in July,
+moved back to `Ready` and closed again in the period still holds July. A `Done` story has its history read only when
+it may be kept: in a sprint of the period; due in the range; or without a due date, or due before a range that holds
+today, with a `finish_date` or `modified_date` on or after the range's first day. A story moved by dragging on the
+board while Taiga already counted it closed changes neither, and is missed.
+
+### Progress, due status and effort
 
 The progress group (`progress`) is the ticket's status: `Ready` (planned, not started), `In progress`,
 `Ready for test` (waiting for QA/QC) or `Done`; a ticket in the last two is finished (`isFinished`). Its finishing day
@@ -1398,8 +1414,8 @@ Each ticket gives:
 
 **Remaining work** (`remainingWork`, hours) is `max(0, estimate − spentTime)` (an unknown Spent Time counts 0) for a
 ticket not finished (`Ready` or `In progress`) that has an estimate; it is null for a finished ticket or one without
-an estimate. The **Plan** (`plan`) lays the remaining work of the tickets not finished that have both a due date and an
-estimate on
+an estimate. The **Plan** (`plan`) lays the remaining work of every planned ticket not finished that has both a due
+date and an estimate, in the period or not (`outsidePeriod`), on
 **Working days** (Monday to Friday, 8 hours, ending at 17:00; holidays are not modelled):
 
 - `plan.start` is today when now is before 17:00 local time on a working day, else the next working day (after 17:00,
@@ -1423,10 +1439,12 @@ estimate on
 A ticket out of the plan (finished, or without a due date or an estimate) has `plannedFinishDay` and `latestStartDay`
 null, `atRisk` false and `sharingTickets` empty; one not finished without a due date still has its `remainingWork`.
 
-`warnings` holds lists of tickets (`ref`, project slug), each in the order of `tickets`: `overdue` (not finished, due
-date passed), `noDueDate` and `noEstimate` (not finished, so out of the plan; neither points nor an Estimate; a ticket
-can be in both), `lateStart` (in `Ready` while today is on or after its `latestStartDay`), `atRisk`, and
-`lateWithoutReason` (`Late` with a null `lateReason`).
+`warnings` holds lists of tickets (`ref`, project slug), each in the order of `tickets` then of `outsidePeriod`:
+`overdue` (a Period's ticket not finished, due date passed), `noDueDate` (not finished, so out of the plan, or
+finished in the period without one), `noEstimate` (not finished, neither points nor an Estimate, so out of the plan; a
+ticket can be in both), `lateStart` (in `Ready` while today is on or after its `latestStartDay`), `atRisk`,
+`lateWithoutReason` (a Period's ticket `Late` with a null `lateReason`) and `dueOutsideSprint` (a Period's ticket of a
+sprint due outside its days). `noEstimate`, `lateStart` and `atRisk` cover every planned ticket, as the plan does.
 
 `replan` has one entry per At risk ticket, in the same order as `warnings.atRisk`: `ref`, `project` (slug), `id`,
 `subject`, `dueDate` (current), `proposedDueDate` (its `plannedFinishDay`), `sharingTickets` and `comment`, a drafted
@@ -1485,7 +1503,7 @@ without a story is in the sprint its own sprint field names. Entries come by pro
   and "Estimate") and `spentInPeriod` (the Spent Time of those closed in the period).
 - `stories`: the stories the user takes part in, by ref, each with `id`, `ref`, `subject`, `status`, `isClosed`,
   `assignees` (usernames, or the user id when it matches no project member), `yours` (assigned to the user: then it is
-  also one of `tickets` when planned, moved to Done or finished in the period), `people` (its assignees, then its
+  also one of `tickets` when its sprint is one of the period's), `people` (its assignees, then its
   tasks' assignees, each once) and `tasks`: every task of the story, the user's and other people's, by ref.
 - `tasksWithoutStory`: the user's tasks in the sprint that belong to no story, by ref.
 
@@ -1510,7 +1528,7 @@ line per ticket (ref, progress group, due status, due date, `finished <local tim
 `  (late reason: <reason>)`, its line breaks as spaces); hours spent on its tasks read `4.5h (from tasks)`, an
 estimated effort `5h (estimated from points)`, `6h (estimated from Estimate)` or `6h (estimated from tasks' Estimate)`,
 a missing one `no effort`. Then `Warnings:` with one line per non-empty list
-(`Overdue`, `No due date`, `No estimate`, `Late without reason`, `Late start`, `At risk`, the last naming each ticket's sharing tickets as
+(`Overdue`, `No due date`, `No estimate`, `Late without reason`, `Due outside its sprint`, `Late start`, `At risk`, the last naming each ticket's sharing tickets as
 `alpha#2 (shares its days with beta#1, alpha#3)`), and `Re-plan, written to Taiga only once approved:` with one line
 per entry (`alpha#2 due 2026-11-20 -> 2026-11-23: <comment>`); each section is left out when empty. Before the
 warnings, `Sprints:` gives one line per sprint (`alpha Sprint 3, 2026-11-09 to 2026-11-20: stories 0/3 closed, tasks
@@ -1545,6 +1563,13 @@ warnings, `Sprints:` gives one line per sprint (`alpha Sprint 3, 2026-11-09 to 2
       "remainingWork": 5, "latestStartDay": "2026-11-20",
       "plannedFinishDay": "2026-11-23", "atRisk": true,
       "sharingTickets": [{ "ref": 1, "project": "vigo-auth" }, { "ref": 3, "project": "vigo-medical-hub" }] }
+  ],
+  "outsidePeriod": [
+    { "id": 305, "ref": 12, "subject": "Notes", "status": "In progress", "progress": "In progress", "isFinished": false,
+      "project": { "id": 9, "slug": "internal-taigent", "name": "Internal Taigent" }, "sprint": null, "assignees": ["son.do"],
+      "dueDate": null, "closedAt": null, "finishedAt": null, "dueStatus": "No due date", "lateReason": null, "effort": null,
+      "effortSource": null, "points": null, "spentTime": null, "spentSource": null, "estimate": null, "estimateSource": null,
+      "remainingWork": null, "latestStartDay": null, "plannedFinishDay": null, "atRisk": false, "sharingTickets": [] }
   ],
   "days": [
     { "date": "2026-11-16", "finished": 0, "effort": 0 },
@@ -1589,7 +1614,8 @@ warnings, `Sprints:` gives one line per sprint (`alpha Sprint 3, 2026-11-09 to 2
     "noEstimate": [{ "ref": 12, "project": "internal-taigent" }],
     "lateStart": [{ "ref": 1, "project": "vigo-auth" }],
     "atRisk": [{ "ref": 2, "project": "vigo-medical-hub" }, { "ref": 7, "project": "vigo-medical-hub" }],
-    "lateWithoutReason": []
+    "lateWithoutReason": [],
+    "dueOutsideSprint": []
   },
   "replan": [
     { "ref": 2, "project": "vigo-medical-hub", "id": 290, "subject": "Export", "dueDate": "2026-11-20",
@@ -1612,13 +1638,14 @@ warnings, `Sprints:` gives one line per sprint (`alpha Sprint 3, 2026-11-09 to 2
 `today` is the local day of now; `generatedAt` is now. `status` is the status name as Taiga gives it, `progress` its
 progress group. `closedAt` is when a `Done` ticket moved to `Done` (null otherwise, or when neither its history nor
 Taiga tells it). `projectName` is the `--project-name` text, null without it.
-`assignees` lists every assignee's username, or the user id when it matches no project member. `tickets` come by
-progress group (`Ready`, `In progress`, `Ready for test`, `Done`); tickets not finished by due date, finished ones by
-`finishedAt`, those without one last; then by ref.
+`assignees` lists every assignee's username, or the user id when it matches no project member. `tickets`, and
+`outsidePeriod` after them, come by progress group (`Ready`, `In progress`, `Ready for test`, `Done`); tickets not
+finished by due date, finished ones by `finishedAt`, those without one last; then by ref.
 
-`days` holds every day from `--from` to `--to`, days without a finished ticket included (0): the tickets whose local
-finishing day it is, and the sum of their effort in hours (a missing effort counts 0). A ticket finished outside the
-period (a `Ready for test` ticket finished earlier, or a `Done` one tested before the period) appears in no day.
+`days` holds every day from `--from` to `--to`, days without a finished ticket included (0): the Period's tickets
+whose local finishing day it is, and the sum of their effort in hours (a missing effort counts 0). A ticket finished
+outside the period (one due in it but finished early, or a `Done` one of a sprint finished before the period)
+appears in no day.
 
 `summary` totals `tickets`: their number; their number per progress group (`byProgress`); finished ones by due status
 (`On time`, `Late`, `No due date`) plus `withoutFinishingDay`, the finished ones with a due date but no finishing day
@@ -1712,14 +1739,15 @@ text, split at line breaks into messages of at most 4096 characters). Meant for 
 
 | Kind | Days read | Message |
 |---|---|---|
-| `week` | Monday to Sunday of today | The counts by progress group, the whole **plan** day by day (hours and tickets), then every warning: Overdue, no due date, no estimate (neither points nor Estimate), Late without a **Late reason**, **Late start**, and **At risk** (planned finish day and the tickets sharing its days) |
+| `week` | Monday to Sunday of today | The counts by progress group of the week's tickets (the **Period's tickets**), the whole **plan** day by day (hours and tickets), then every warning: Overdue, no due date, no estimate (neither points nor Estimate), Late without a **Late reason**, due outside its sprint, **Late start**, and **At risk** (planned finish day and the tickets sharing its days) |
 | `day` | today | The plan's entries of today (hours per ticket), the tickets whose latest start day is today, the **Due today** and the **Overdue** ones |
 | `eod` | today | The **end-of-day reminder**: unfinished planned tickets due today or earlier, the **re-plan** entries among them, and the hint: reply "đóng hết"/"đóng #<số>" with the hours spent to move them to `Ready for test`, or "duyệt re-plan" to approve the re-plan (`taiga-update-ticket`); nothing is sent when there are none |
 
-All three come from the same `TicketsReport` as [`tickets`](#tickets), at `TAIGENT_NOW` when set. `week` and `day` plan
+All three come from the same `TicketsReport` as [`tickets`](#tickets), at `TAIGENT_NOW` when set. The plan, the `day`
+lists and the end-of-day reminder hold every planned ticket, in `tickets` or `outsidePeriod`. `week` and `day` plan
 from now; `eod` plans from the next working day, as after 17:00 (`tickets --eod`): sent near the end of the day, it
 gives every ticket due today and not finished a re-plan entry to approve. The plan names a ticket `#12` when all the
-tickets belong to one project (or `--project` is given), else `alpha#12`.
+week's tickets belong to one project (or `--project` is given), else `alpha#12`.
 
 The bot token is `TELEGRAM_BOT_TOKEN` (environment or `.env`), else the one the Claude Code Telegram plugin saved
 (`/telegram:configure` writes `<TELEGRAM_STATE_DIR>/.env`). The chat is `TELEGRAM_CHAT_ID`, else the one user paired

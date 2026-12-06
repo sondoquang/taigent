@@ -94,9 +94,11 @@ Commands:
             them its baseline in state.json (--keep-manifest: the baseline only, so apply writes the manifest's
             values); reads Taiga, writes local files only
   upload    Upsert the wiki pages and attachments declared in docs.yaml (requires --yes)
-  tickets   List your planned tickets (Ready, In progress, Ready for test) and those moved to Done or finished from
-            --from to --to, by progress group, with finishing day and due status, the plan of their remaining work by
-            working day, warnings and the re-plan of tickets at risk, and the sprints of those days you take part in
+  tickets   List the tickets of --from to --to: in a kanban project your stories due in those days (plus those due
+            before and not finished, or finished in them, when the days hold today), in a scrum project your stories
+            in its sprints of those days; by progress group, with finishing day and due status, the plan of the
+            remaining work of every planned ticket by working day, warnings and the re-plan of tickets at risk, and
+            the sprints of those days you take part in
             (your stories and tasks, with every task of those stories and who does it); each project is marked scrum
             (run in sprints) or kanban; --sprint reports one sprint per scrum project; --eod plans from the next
             working day; --new plans new work with them and suggests its due date (read-only)

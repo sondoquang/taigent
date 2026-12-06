@@ -12,7 +12,7 @@ It works from any directory: `npx taigent` runs the taigent the project pins, el
 
 ## 1. Read the tickets
 
-Run `npx taigent tickets --from <today> --to <today> --eod --json` (today as `YYYY-MM-DD`, local time) alone in its own shell call. The chat holds no copy of the end-of-day reminder (a bot receives none of its own messages), so every set below is rebuilt from this JSON: the reminder's tickets are those of `tickets` whose `isFinished` is false and whose `dueDate` is `today` or earlier, and `--eod` plans from the next working day as the reminder does, so `replan` holds the reminder's entries. When this conversation already shows a `taiga-my-tickets` report, leave out `--eod`: the re-plan to approve is the one that report showed.
+Run `npx taigent tickets --from <today> --to <today> --eod --json` (today as `YYYY-MM-DD`, local time) alone in its own shell call. The chat holds no copy of the end-of-day reminder (a bot receives none of its own messages), so every set below is rebuilt from this JSON. The user's tickets are those of `tickets` and of `outsidePeriod` (the planned tickets that are not today's, such as those due later). The reminder's tickets are those whose `isFinished` is false and whose `dueDate` is `today` or earlier, and `--eod` plans from the next working day as the reminder does, so `replan` holds the reminder's entries. When this conversation already shows a `taiga-my-tickets` report, leave out `--eod`: the re-plan to approve is the one that report showed.
 
 Done when you hold its JSON.
 
@@ -28,7 +28,7 @@ Done when the request is one status, one comment or the re-plan.
 
 ## 3. Find the tickets
 
-For a status or a comment, pick from `tickets` whose `isFinished` is false (a status other than close may also name a finished ticket by ref):
+For a status or a comment, pick from the user's tickets (`tickets` and `outsidePeriod`) whose `isFinished` is false (a status other than close may also name a finished ticket by ref):
 
 - **A ref with its project** ("#84 in vigo-auth"): that ticket.
 - **A ref alone** ("đóng #84"): the ticket with that `ref`; when refs collide across projects, ask which project.
