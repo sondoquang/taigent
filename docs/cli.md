@@ -1360,20 +1360,21 @@ project, its stories in the sprints whose days overlap the range; either way wha
 or due date, and `warnings.dueOutsideSprint` lists those due before their sprint's first day or after its last. In a
 Kanban project they are the stories in `Ready`, `In progress`, `Ready for test` or `Done` whose due date is in the
 range, whenever they were finished (one finished early or late shows with its finishing day and due status), plus,
-when the range holds today, the **Carried-over tickets** (`GLOSSARY.md`): due before the range and not finished, or
-finished in it. A Kanban story without a due date belongs to no period. `outsidePeriod`, shaped like `tickets` and in
-the same order, holds the tickets the plan and the warnings name, or the user may move, that are not Period's tickets:
-the planned tickets (`Ready`, `In progress`, `Ready for test`) outside the period (the plan holds every one not
-finished, [Plan](#plan)) and, in a Kanban project, the tickets finished in the range without a due date
-(`warnings.noDueDate`).
+when the range holds today, the **Carried-over tickets** (`GLOSSARY.md`): due before the range and not finished. A
+ticket due before the range and finished in it belongs to the period of its due date only, so a ticket done in July,
+reopened by mistake and closed again this week stays in July. A Kanban story without a due date belongs to no period.
+`outsidePeriod`, shaped like `tickets` and in the same order, holds the tickets the plan and the warnings name, or the
+user may move, that are not Period's tickets: the planned tickets (`Ready`, `In progress`, `Ready for test`) outside
+the period (the plan holds every one not finished, [Plan](#plan)) and, in a Kanban project, the tickets finished in
+the range without a due date (`warnings.noDueDate`).
 
 A `Done` story's move to `Done` (`closedAt`) is the last status change in its history into `Done` from another status,
 else Taiga's `finish_date`. Taiga's `finish_date` alone is not trusted: Taiga counts a story closed while every one of
 its tasks is closed, whatever the story's status, and keeps its first `finish_date` then, so a story closed in July,
 moved back to `Ready` and closed again in the period still holds July. A `Done` story has its history read only when
-it may be kept: in a sprint of the period; due in the range; or without a due date, or due before a range that holds
-today, with a `finish_date` or `modified_date` on or after the range's first day. A story moved by dragging on the
-board while Taiga already counted it closed changes neither, and is missed.
+it may be kept: in a sprint of the period; due in the range; or without a due date, with a `finish_date` or
+`modified_date` on or after the range's first day. A story moved by dragging on the board while Taiga already counted
+it closed changes neither, and is missed.
 
 ### Progress, due status and effort
 
@@ -1389,13 +1390,15 @@ finishing day on or before its due date is `On time`, after it `Late`; with a du
 status is `null` (unknown: it cannot be compared). A ticket not finished whose due date is before today is `Overdue`,
 today `Due today`, after today `On track`. Without a due date, any ticket is `No due date`.
 
-A `Late` ticket's `lateReason` is its **Late reason** (`GLOSSARY.md`): the comment saved with its finishing move (the
-history entry its `finishedAt` comes from; for a `Done` ticket without one, its move to `Done`), as `taigent status
+A `Late` ticket's `lateReason` is its **Late reason** (`GLOSSARY.md`): the latest reason given with its finishing move
+(the history entry its `finishedAt` comes from; for a `Done` ticket without one, its move to `Done`) or with a later
+move into `Ready for test` or `Done` (`Ready for test` → `Done`, or a `Done` → `Ready for test` → `Done` round to clear
+the board), so the reason written last wins. A move's reason is the comment saved with it, as `taigent status
 --reason` saves it ([Status and comment](#status-and-comment)), else the first comment the user who made that move
 added at most 10 minutes after it (one written right after dragging the card on the board). A comment deleted on
-Taiga does not count, nor does a comment by someone else, one written later, or the reason of an earlier finishing
-move of a ticket QA/QC sent back. `lateReason` is null for a ticket that is not `Late`, and for a `Late` one without
-such a comment or without a finishing move in its history; `warnings.lateWithoutReason` lists the latter.
+Taiga does not count, nor does a comment by someone else, one written later, or the reason of a finishing move before
+QA/QC sent the ticket back. `lateReason` is null for a ticket that is not `Late`, and for a `Late` one without such a
+comment or without a finishing move in its history; `warnings.lateWithoutReason` lists the latter.
 
 **Effort** (`GLOSSARY.md`) is in hours. The custom attributes "Spent Time" and "Estimate" are found by name in each
 project (trimmed, any case), since their ids differ from project to project; a value counts when it holds a number.
