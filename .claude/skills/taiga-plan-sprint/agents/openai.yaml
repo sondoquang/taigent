@@ -1,0 +1,5 @@
+interface:
+  display_name: "Taiga Plan Sprint"
+  short_description: "Propose a sprint, confirm, then create it and fill it with stories"
+policy:
+  allow_implicit_invocation: false
