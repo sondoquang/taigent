@@ -31,6 +31,22 @@ Beside the main flow:
 - **`taiga-dashboard`**: the dashboard of one project for your role (Developer, Product Owner or Business Analyst), that role's metrics first: workload, cycle time and bugs; releases, requirements coverage, items awaiting review and pending clarification; requirement changes. It asks your role when you name none and never stores it. Read-only through `taigent metrics`, any time.
 - **`taiga-update-ticket`**: move your own tickets to another status (close = `Ready for test`; `Done` only on your explicit request), comment on one, or approve the re-plan (one `taigent due` per entry), at once: the request is the confirmation. Moving into `Ready for test` or `Done` first asks the hours spent (Spent Time) of a ticket without them and the reason a ticket past its due date is late (saved with the move), and into `Done` a quick confirmation that it was tested and passed. Through `taigent status`, `taigent comment` and `taigent due`, never MCP.
 
+## The BA flow: stakeholders → requirements → stories
+
+For the Business Analyst, before and around the main flow; `docs/ba/workflow.md` is the source of truth (artifacts in `taiga/<slug>/analysis/` and the catalogue `taiga/<slug>/requirements.yaml`, the gates, Scrum / Kanban cadence, what stays a human decision). Every `taiga-ba-*` skill writes repository files only, records approvals and decisions only on a stakeholder's stated word (`approved_by`, `decided_by`, a `D-n` decision), and reaches Taiga only through `taiga-plan-backlog` → review → apply.
+
+1. **`taiga-ba-discover`**: problem, objectives with KPIs, scope in/out, risks, stakeholders, governance (who decides each gate) and BA approach → `analysis/brief.md`, `glossary.md`, stakeholders and `BR-n`. Gates `scope`, `governance`.
+2. **`taiga-ba-elicit`**: plans an interview, workshop or questionnaire per stakeholder; turns notes, transcripts, emails or documents into numbered notes, `draft` requirements citing note lines, rules, questions `Q-n` and glossary terms. Gate `elicitation` (notes confirmed).
+3. **`taiga-ba-model`**: context, as-is / to-be process, use case, domain, state and decision-table models in Mermaid; every gap becomes a requirement, rule or question.
+4. **`taiga-ba-specify`**: words each requirement (one thought, acceptance examples, measurable NFRs, parent and source) → `proposed`; renders `analysis/srs.md`.
+5. **`taiga-ba-check-requirements`**: verification and validation against `docs/ba/quality.md` (INCOSE/IREB, wording rules, INVEST, Gherkin) and the objectives → findings report; fixes go back to `taiga-ba-specify`.
+6. **`taiga-ba-prioritize`**: MoSCoW (or value/effort, Kano) proposal with reasons; records the decider's priorities and approvals. Gate `baseline`.
+7. **`taiga-ba-to-backlog`**: story map and release slices → `taiga-plan-backlog` (a `# FR-n` comment above each story) → `trace` of each requirement → `taigent trace` shows coverage. Then `taiga-review-backlog` and `taiga-apply-backlog` as in the main flow.
+8. **`taiga-ba-refine`**: before Sprint Planning (Scrum) or the started column (Kanban): Example Map, INVEST and Definition of Ready per story, splits; accepted changes through `taiga-plan-backlog`. Gate `ready`.
+9. **`taiga-ba-change-request`**: any time a stakeholder changes agreed scope: `CR-n`, impact through the trace and the stories' state on Taiga, options and recommendation; after the decision (gate `change`), requirements and backlog follow.
+10. **`taiga-ba-uat`**: UAT plan and cases from the scenarios and rules of a release or sprint, results, bugs (issues through `taiga-plan-backlog`) and gaps (change requests), sign-off (gate `signoff`), release notes, and the evaluation against the brief's KPIs after go-live.
+11. **`taiga-ba-daily`**: read-only agenda: the next missing step or gate, questions to chase by stakeholder, pending change requests, trace gaps and findings, items awaiting review and requirement changes on Taiga, your tickets today.
+
 ## On-ramps
 
 Starting situations, and where each merges onto the flow.
@@ -49,6 +65,15 @@ Starting situations, and where each merges onto the flow.
 - **"How far along are we?" or "how many …?"** → `taiga-status-report`.
 - **"What are my tickets this week?", "my tickets for vigo", "my tickets in sprint 1 of Aqua Pure", "what did I finish last week?", "what is my plan?" or "what is my sprint work?"** → `taiga-my-tickets`.
 - **"Dashboard of project X", "how are our releases?", "what is awaiting review?", "what is my workload?"** → `taiga-dashboard`.
+- **A new project or initiative to analyse, a brief or vision to write, stakeholders to identify** → `taiga-ba-discover`.
+- **Meeting minutes, a transcript, an email thread or a document to analyse; a stakeholder meeting to prepare** → `taiga-ba-elicit`.
+- **Draw or analyse a process, data model, life cycle or decision logic** → `taiga-ba-model`.
+- **Write or fix requirements, acceptance criteria, NFRs; produce an SRS or BRD** → `taiga-ba-specify`; **review them for ambiguity, gaps, conflicts** → `taiga-ba-check-requirements`.
+- **Rank the requirements, decide the MVP, record an approval** → `taiga-ba-prioritize`; **approved requirements to Taiga stories, with the trace** → `taiga-ba-to-backlog` (a PRD without a requirements catalogue → `prd-to-taiga`).
+- **"Are these stories ready?", prepare refinement, split a story** → `taiga-ba-refine`.
+- **A stakeholder wants to add, change or drop agreed scope; "what does this change impact?"** → `taiga-ba-change-request`.
+- **UAT, test results, sign-off, release notes, "did it work after go-live?"** → `taiga-ba-uat`.
+- **"What should I (the BA) do today?", "what is pending in the analysis?"** → `taiga-ba-daily`.
 - **"Close #84", "close them"/"đóng hết" (the end-of-day reminder's tickets), "move the login ticket to Done, it was tested", "comment on #84"** → `taiga-update-ticket`.
 - **"Approve the re-plan"/"duyệt re-plan"** → `taiga-update-ticket`: one `taigent due` per re-plan entry, rebuilt from `taigent tickets` (`--eod` for the end-of-day reminder's).
 - **Daily ticket messages and chat on Telegram** → README §6 (Bun, bot, plugin, pairing, permissions, schedule), set up once per user and machine; how it works in `docs/cli.md` §Telegram.
@@ -84,7 +109,8 @@ Which command belongs to which step; syntax, flags and output in `docs/cli.md`.
 | `taigent bootstrap --project <slug> --dry-run\|--yes` | Create or complete the project from `project.yaml` | bootstrap-project |
 | `taigent upload --project <slug> --dry-run\|--yes` | Wiki pages and attachments from `docs.yaml` | upload-docs |
 | `taigent tickets --from <day> --to <day> [--project <slug> \| --project-name <word>] [--eod]` | Your tickets of those days (in a Kanban project those due in them, plus those carried over when they hold today; in a Scrum project the stories of its sprints), by progress group with due status and effort, the plan of every planned ticket, its warnings, the re-plan (`--eod`: planned from the next working day, as the end-of-day reminder) and your sprint work in the sprints of those days; `--new <KEY>=<hours>[@<day>]`: new work planned with them, its suggested due date and the tickets a chosen date pushes late; read-only | my-tickets, update-ticket, apply-backlog, create-user-story |
-| `taigent metrics --project <slug>` | The project's dashboard metrics for every role; read-only | dashboard |
+| `taigent metrics --project <slug>` | The project's dashboard metrics for every role; read-only | dashboard, ba-daily |
+| `taigent trace --project <slug>` | The requirements traceability of `requirements.yaml`: requirement → backlog items → Taiga refs, uncovered requirements, stories without a requirement, requirements planned before approval, open questions and pending change requests with the items they touch, wording findings; offline | every taiga-ba-* skill |
 | `taigent status --project <slug> <ref> <status> [--spent <hours>] [--tested] [--reason <text>]` | Move your ticket to that status, at once; Ready for test and Done need its Spent Time (`--spent`) and, past its due date, the reason it is late (`--reason`), Done also `--tested` | update-ticket |
 | `taigent comment --project <slug> <ref> <text>` | Comment on your ticket, at once | update-ticket |
 | `taigent due --project <slug> <ref> <YYYY-MM-DD> [comment]` | Set your ticket's due date, with the reason as a comment, at once (an approved re-plan entry, or a ticket new work pushes late that you agreed to move) | update-ticket, apply-backlog, create-user-story |
@@ -97,7 +123,7 @@ Which command belongs to which step; syntax, flags and output in `docs/cli.md`.
 
 In the taigent repository; `AGENTS.md` and `docs/cli.md` §Skills hold the full rules.
 
-- The **Taigent skills** are every `taiga-*` skill, `prd-to-taiga` and this one. Edit them in `.agents/skills/`, then run `npx taigent skills sync` to refresh the `.claude/skills/` copies; `npm test` fails while they differ. Never write a `metadata.taigent-version` into them: `taigent setup` stamps its own version into each copy it installs. The other skills are vendored from `mattpocock/skills` (`skills-lock.json`), and taigent leaves them alone.
+- The **Taigent skills** are every `taiga-*` skill (the `taiga-ba-*` BA skills included), `prd-to-taiga` and this one. Edit them in `.agents/skills/`, then run `npx taigent skills sync` to refresh the `.claude/skills/` copies; `npm test` fails while they differ. Never write a `metadata.taigent-version` into them: `taigent setup` stamps its own version into each copy it installs. The other skills are vendored from `mattpocock/skills` (`skills-lock.json`), and taigent leaves them alone.
 - A skill that pre-approves `taigent apply`, `bootstrap` or `upload` is user-only on both agents. So is `taiga-review-backlog`, the only skill that pre-approves `taigent review approve` and `request-changes` (verdicts are the reviewer's); `taiga-plan-backlog` pre-approves only `review resolve`, and the headless allowlist no `review` command.
 - Adding, removing or changing a Taigent skill: update this map in the same change.
 - Bumping the `taiga-mcp-server` pin: its exact version in `package.json`, then the version named in `taiga-setup`, the `taiga-*` skills' tool notes, `docs/cli.md` and `docs/taiga/conventions.md` §10, together.

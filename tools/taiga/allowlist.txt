@@ -9,7 +9,8 @@
 # own tickets, named in the request (taiga-update-ticket); snapshot only reads Taiga and writes
 # taiga/<slug>/snapshot.json; adopt only reads Taiga and writes taiga/<slug>/backlog.yaml (one hand-made item the user
 # confirmed); pull only reads Taiga and writes taiga/<slug>/backlog.yaml and state.json; metrics only reads
-# (taiga-dashboard); review resolve answers a review comment in taiga/<slug>/review.yaml (taiga-plan-backlog). Never
+# (taiga-dashboard); trace only reads local manifests (the taiga-ba-* skills); review resolve answers a review comment in
+# taiga/<slug>/review.yaml (taiga-plan-backlog). Never
 # review approve, request-changes or comment: verdicts and comments are the reviewer's own.
 Bash(npx taigent validate *)
 Bash(npx taigent plan *)
@@ -27,6 +28,7 @@ Bash(npx taigent snapshot *)
 Bash(npx taigent adopt *)
 Bash(npx taigent pull *)
 Bash(npx taigent metrics *)
+Bash(npx taigent trace *)
 Bash(npx taigent review resolve *)
 PowerShell(npx taigent validate *)
 PowerShell(npx taigent plan *)
@@ -44,6 +46,7 @@ PowerShell(npx taigent snapshot *)
 PowerShell(npx taigent adopt *)
 PowerShell(npx taigent pull *)
 PowerShell(npx taigent metrics *)
+PowerShell(npx taigent trace *)
 PowerShell(npx taigent review resolve *)
 
 # Taiga MCP read tools (taiga-mcp-server@1.9.20).

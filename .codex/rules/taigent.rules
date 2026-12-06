@@ -4,9 +4,10 @@
 # projects/report/snapshot/adopt/pull/metrics/status/comment/due reach Taiga. apply/bootstrap/upload still need --yes,
 # which the skills add only after the user's confirmation; status/comment/due edit one of the user's own tickets, named
 # in the request; projects, report, snapshot, adopt, pull and metrics only read (snapshot writes
-# taiga/<slug>/snapshot.json, adopt taiga/<slug>/backlog.yaml, pull taiga/<slug>/backlog.yaml and state.json).
+# taiga/<slug>/snapshot.json, adopt taiga/<slug>/backlog.yaml, pull taiga/<slug>/backlog.yaml and state.json); trace
+# reads local manifests only.
 prefix_rule(
-    pattern = ["npx", "taigent", ["validate", "plan", "apply", "bootstrap", "upload", "tickets", "status", "comment", "due", "preview", "projects", "report", "snapshot", "adopt", "pull", "metrics"]],
+    pattern = ["npx", "taigent", ["validate", "plan", "apply", "bootstrap", "upload", "tickets", "status", "comment", "due", "preview", "projects", "report", "snapshot", "adopt", "pull", "metrics", "trace"]],
     decision = "allow",
     justification = "taigent CLI commands of the standard allowlist (tools/taiga/allowlist.txt)",
     match = [
@@ -26,6 +27,7 @@ prefix_rule(
         "npx taigent adopt --project vigo-auth --ref 84 --key AUTH-LOGIN --json",
         "npx taigent pull --project vigo-auth --key AUTH-LOGIN --json",
         "npx taigent metrics --project vigo-auth --json",
+        "npx taigent trace --project vigo-auth --json",
     ],
     not_match = [
         "npx taigent skills check",

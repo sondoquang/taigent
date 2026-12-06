@@ -1,0 +1,5 @@
+interface:
+  display_name: "BA Refine"
+  short_description: "Example maps and readiness per story"
+policy:
+  allow_implicit_invocation: true

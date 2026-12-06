@@ -161,7 +161,8 @@ test('skills commands outside a repository root are a usage error (exit 2)', asy
   assert.match(noAction.stderr, /skills needs one of: sync, check/);
 });
 
-const TAIGENT_SKILLS = ['ask-taigent', 'prd-to-taiga', 'taiga-apply-backlog', 'taiga-bootstrap-project', 'taiga-create-user-story', 'taiga-dashboard', 'taiga-my-tickets', 'taiga-plan-backlog', 'taiga-review-backlog', 'taiga-setup', 'taiga-status-report', 'taiga-update-ticket', 'taiga-upload-docs'];
+const BA_SKILLS = ['taiga-ba-change-request', 'taiga-ba-check-requirements', 'taiga-ba-daily', 'taiga-ba-discover', 'taiga-ba-elicit', 'taiga-ba-model', 'taiga-ba-prioritize', 'taiga-ba-refine', 'taiga-ba-specify', 'taiga-ba-to-backlog', 'taiga-ba-uat'];
+const TAIGENT_SKILLS = ['ask-taigent', 'prd-to-taiga', 'taiga-apply-backlog', ...BA_SKILLS, 'taiga-bootstrap-project', 'taiga-create-user-story', 'taiga-dashboard', 'taiga-my-tickets', 'taiga-plan-backlog', 'taiga-review-backlog', 'taiga-setup', 'taiga-status-report', 'taiga-update-ticket', 'taiga-upload-docs'];
 
 test('the repository holds exactly the Taigent skills, with Claude copies that match .agents/skills', async () => {
   const result = await skills(['check', '--json'], REPO_ROOT);
@@ -206,7 +207,7 @@ async function readSkill(skill: string): Promise<{ frontmatter: SkillFrontmatter
  * `comment` and `due` edit one of the user's own tickets, named in the request itself, so their skill may run
  * implicitly. The `review` subcommands are listed one by one: setting a verdict is the reviewer's own decision.
  */
-const TAIGENT_COMMANDS = ['validate', 'preview', 'plan', 'apply', 'bootstrap', 'upload', 'tickets', 'status', 'comment', 'due', 'projects', 'snapshot', 'adopt', 'pull', 'metrics', 'review approve', 'review request-changes', 'review comment', 'review resolve'];
+const TAIGENT_COMMANDS = ['validate', 'preview', 'plan', 'apply', 'bootstrap', 'upload', 'tickets', 'status', 'comment', 'due', 'projects', 'snapshot', 'adopt', 'pull', 'metrics', 'trace', 'review approve', 'review request-changes', 'review comment', 'review resolve'];
 /** The review subcommands that set a verdict. */
 const VERDICT_COMMANDS = ['review approve', 'review request-changes'];
 const WRITING_COMMANDS = ['apply', 'bootstrap', 'upload'];
@@ -259,11 +260,34 @@ test('each taiga-* skill and prd-to-taiga pre-approve only the commands of their
     'taiga-dashboard': shellRules('metrics'),
     'taiga-status-report': [],
     'taiga-setup': [],
+    'taiga-ba-discover': shellRules('validate', 'trace'),
+    'taiga-ba-elicit': shellRules('validate', 'trace'),
+    'taiga-ba-model': shellRules('validate', 'trace'),
+    'taiga-ba-specify': shellRules('validate', 'trace'),
+    'taiga-ba-check-requirements': shellRules('validate', 'trace', 'preview'),
+    'taiga-ba-prioritize': shellRules('validate', 'trace'),
+    'taiga-ba-to-backlog': ['Skill(taiga-plan-backlog)', ...shellRules('validate', 'trace', 'preview', 'plan', 'snapshot', 'adopt', 'pull')],
+    'taiga-ba-refine': ['Skill(taiga-plan-backlog)', ...shellRules('validate', 'trace', 'snapshot', 'preview')],
+    'taiga-ba-change-request': ['Skill(taiga-plan-backlog)', ...shellRules('validate', 'trace', 'snapshot')],
+    'taiga-ba-uat': ['Skill(taiga-plan-backlog)', ...shellRules('validate', 'trace', 'snapshot')],
+    'taiga-ba-daily': shellRules('validate', 'trace', 'metrics', 'tickets'),
   };
 
   for (const [name, rules] of Object.entries(expected)) {
     const { allowedTools } = await readSkill(name);
     assert.deepEqual(allowedTools.filter((tool) => tool.includes('(')), rules, name);
+  }
+});
+
+test('the taiga-ba-* skills write repository files only, may be invoked implicitly, and ask-taigent routes to each', async () => {
+  const router = await readFile(join(REPO_ROOT, '.agents/skills/ask-taigent/SKILL.md'), 'utf8');
+  for (const name of BA_SKILLS) {
+    const { frontmatter, allowedTools, openai } = await readSkill(name);
+    const commands = allowedTools.flatMap((tool) => SHELL_RULE.exec(tool)?.[2] ?? []);
+    assert.ok(commands.every((command) => !WRITING_COMMANDS.includes(command) && !command.startsWith('review ')), `${name}: ${commands.join(', ')}`);
+    assert.notEqual(frontmatter['disable-model-invocation'], true, name);
+    assert.equal(openai.policy?.allow_implicit_invocation, true, name);
+    assert.match(router, new RegExp(`\`${name}\``), `ask-taigent routes to ${name}`);
   }
 });
 

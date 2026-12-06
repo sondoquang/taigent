@@ -14,7 +14,9 @@
   "files": [
     "bin/",
     "dist/",
+    "docs/ba/",
     "docs/cli.md",
+    "docs/research/business-analysis-workflow.md",
     "docs/headless.md",
     "docs/taiga/",
     "docs/telegram-reply.md",

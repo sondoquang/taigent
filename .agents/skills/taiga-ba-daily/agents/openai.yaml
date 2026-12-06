@@ -1,0 +1,5 @@
+interface:
+  display_name: "BA Daily"
+  short_description: "Read-only daily agenda for the BA"
+policy:
+  allow_implicit_invocation: true

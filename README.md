@@ -77,6 +77,13 @@ server: three `ok` means you are done. Anything else comes with the fix.
 Ask for your tickets with `/taiga-my-tickets` (e.g. `/taiga-my-tickets October`), or close one with "close #84"
 (`taiga-update-ticket`), or ask for a project's dashboard for your role (`taiga-dashboard`). Not sure which skill fits? Ask `/ask-taigent` (`$ask-taigent` in Codex).
 
+Business Analysts get the whole analysis workflow, from the first stakeholder meeting to stories on Taiga and the
+daily follow-up: `/taiga-ba-discover` (brief, objectives, scope, stakeholders), `/taiga-ba-elicit` (meeting notes or a
+transcript into draft requirements and questions), then model, specify, check, prioritize, `/taiga-ba-to-backlog`,
+refine, change requests, UAT and `/taiga-ba-daily` for today's agenda. The requirements live in
+`taiga/<slug>/requirements.yaml`, traced to the backlog (`npx taigent trace`); the flow and its human gates are in
+[docs/ba/workflow.md](docs/ba/workflow.md).
+
 ### 6. Optional: your tickets on Telegram
 
 In a private chat with your own Telegram bot you get your week's plan and warnings on Monday at 08:30, your day's

@@ -1,0 +1,5 @@
+interface:
+  display_name: "BA Discover"
+  short_description: "Project brief, objectives, scope, stakeholders"
+policy:
+  allow_implicit_invocation: true

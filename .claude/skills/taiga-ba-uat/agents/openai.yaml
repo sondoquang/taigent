@@ -1,0 +1,5 @@
+interface:
+  display_name: "BA UAT"
+  short_description: "UAT, sign-off, release notes, evaluation"
+policy:
+  allow_implicit_invocation: true
