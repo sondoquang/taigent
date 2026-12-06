@@ -9,12 +9,20 @@ import { OFFLINE, runTaigent, startHarness, type Harness } from './support/harne
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const DEPENDENCY = 'github:sondoquang/taigent';
 
-type Status = 'created' | 'updated' | 'unchanged' | 'removed';
+type Status = 'created' | 'updated' | 'unchanged' | 'removed' | 'kept';
 interface SetupReport {
-  files: { path: string; status: Status }[];
+  files: { path: string; status: Status; reason?: string }[];
+  vendoredSkills?: string[];
 }
 
-const TAIGENT_SKILLS = ['ask-taigent', 'prd-to-taiga', 'taiga-apply-backlog', 'taiga-ba-change-request', 'taiga-ba-check-requirements', 'taiga-ba-daily', 'taiga-ba-discover', 'taiga-ba-elicit', 'taiga-ba-model', 'taiga-ba-prioritize', 'taiga-ba-refine', 'taiga-ba-specify', 'taiga-ba-to-backlog', 'taiga-ba-uat', 'taiga-bootstrap-project', 'taiga-create-user-story', 'taiga-dashboard', 'taiga-my-tickets', 'taiga-plan-backlog', 'taiga-plan-sprint', 'taiga-review-backlog', 'taiga-setup', 'taiga-status-report', 'taiga-update-ticket', 'taiga-upload-docs'];
+const TAIGENT_SKILLS = ['ask-taigent', 'prd-to-taiga', 'taiga-apply-backlog', 'taiga-ba-change-request', 'taiga-ba-check-requirements', 'taiga-ba-daily', 'taiga-ba-discover', 'taiga-ba-elicit', 'taiga-ba-model', 'taiga-ba-prioritize', 'taiga-ba-refine', 'taiga-ba-specify', 'taiga-ba-to-backlog', 'taiga-ba-uat', 'taiga-bootstrap-project', 'taiga-create-user-story', 'taiga-dashboard', 'taiga-my-tickets', 'taiga-plan-backlog', 'taiga-plan-sprint', 'taiga-review-backlog', 'taiga-setup', 'taiga-status-report', 'taiga-ticket-context', 'taiga-update-ticket', 'taiga-upload-docs'];
+/** The vendored engineering skills setup --project installs beside them: the skills-lock.json entries from mattpocock/skills. */
+const LOCK = JSON.parse(await readFile(join(REPO_ROOT, 'skills-lock.json'), 'utf8')) as { skills: Record<string, { source: string }> };
+const VENDORED = Object.keys(LOCK.skills).filter((name) => LOCK.skills[name]!.source === 'mattpocock/skills').sort();
+const NOTICE = 'THIRD_PARTY_NOTICES.md';
+/** What setup --project leaves in each skills directory of a fresh repository. */
+const INSTALLED = [...TAIGENT_SKILLS, ...VENDORED, NOTICE].sort();
+const KEPT_REASON = 'your own copy, not installed by taigent';
 const KIT = ['tools/taiga/allowlist.txt', 'tools/taiga/omp-guard.mjs', '.codex/hooks/taigent-shell-guard.mjs', '.codex/rules/taigent.rules'];
 const CONFIGS = ['.mcp.json', '.codex/config.toml', 'package.json', '.gitignore'];
 const IGNORES = ['taiga/*/preview.md', 'taiga/*/.preview/', 'taiga/*/snapshot.json'];
@@ -30,8 +38,15 @@ const CODEX_ENTRY = toml(installed(await readFile(join(REPO_ROOT, '.codex/config
 const setup = (h: Harness, args: string[] = []) => h.taigent(['setup', '--project', ...args], { env: OFFLINE });
 const read = (h: Harness, file: string) => readFile(join(h.cwd, file), 'utf8');
 const statuses = (report: SetupReport) => Object.fromEntries(report.files.map(({ path, status }) => [path, status]));
-/** An installed SKILL.md without the `metadata.taigent-version` setup adds (test/setup-versions.test.ts checks it). */
-const unstamped = (text: string) => text.replace(/^metadata:\r?\n {2}taigent-version: "[^"]*"\r?\n/m, '');
+/**
+ * An installed SKILL.md without the `metadata.taigent-version` setup adds (test/setup-versions.test.ts checks it): the
+ * version line, and the `metadata:` line setup added with it when the source had no `metadata` map.
+ */
+const unstamped = (text: string) => text.replace(/^ {2}taigent-version: "[^"]*"\r?\n/m, '').replace(/^metadata:\r?\n(?! )/m, '');
+/** The entries of a directory, sorted (readdir's order is the file system's). */
+const entries = async (dir: string) => (await readdir(dir)).sort();
+/** A SKILL.md as an older taigent installed it: the source with `version` in its metadata. */
+const olderStamp = (text: string, version: string) => text.replace(/\r?\n---\r?\n/, `\nmetadata:\n  taigent-version: "${version}"\n---\n`);
 
 async function writeFiles(h: Harness, files: Record<string, string>): Promise<void> {
   for (const [file, content] of Object.entries(files)) {
@@ -64,10 +79,18 @@ test('setup --project on an empty folder creates the skills, the MCP entries, th
     assert.ok(paths.includes(file), `${file} in ${paths.join(', ')}`);
   }
 
-  // The Taigent skills of the running taigent, in both places, and nothing else.
+  // The Taigent skills and the vendored engineering skills of the running taigent, stamped, with the MIT notice, in both places, and nothing else.
+  assert.deepEqual(result.json<SetupReport>().vendoredSkills, VENDORED);
   for (const dir of ['.agents/skills', '.claude/skills']) {
-    assert.deepEqual(await readdir(join(h.cwd, dir)), TAIGENT_SKILLS);
+    assert.deepEqual(await entries(join(h.cwd, dir)), INSTALLED);
     assert.equal(unstamped(await read(h, `${dir}/taiga-setup/SKILL.md`)), await readFile(join(REPO_ROOT, '.agents/skills/taiga-setup/SKILL.md'), 'utf8'));
+    for (const skill of VENDORED) {
+      const text = await read(h, `${dir}/${skill}/SKILL.md`);
+      assert.match(text, /^metadata:\r?\n {2}taigent-version: "[^"]+"\r?$/m, `${dir}/${skill} is stamped`);
+      assert.equal(unstamped(text), await readFile(join(REPO_ROOT, '.agents/skills', skill, 'SKILL.md'), 'utf8'), `${dir}/${skill}`);
+      assert.deepEqual(await tree(join(h.cwd, dir, skill)), await tree(join(REPO_ROOT, '.agents/skills', skill)), `${dir}/${skill}`);
+    }
+    assert.equal(await read(h, `${dir}/${NOTICE}`), await readFile(join(REPO_ROOT, NOTICE), 'utf8'));
   }
   const check = await h.taigent(['skills', 'check', '--json'], { env: OFFLINE });
   assert.equal(check.code, 0, check.stdout);
@@ -115,8 +138,8 @@ test('setup --project keeps other skills, MCP servers, settings and dependencies
     '',
   ].join('\n');
   await writeFiles(h, {
-    '.agents/skills/tdd/SKILL.md': 'agents tdd',
-    '.claude/skills/grill-me/SKILL.md': 'claude grill-me',
+    '.agents/skills/my-skill/SKILL.md': 'agents my-skill',
+    '.claude/skills/other-skill/SKILL.md': 'claude other-skill',
     '.mcp.json': JSON.stringify({ mcpServers: { github: { command: 'github-mcp' } }, note: 'kept' }, null, 4),
     '.codex/config.toml': codexConfig,
     'package.json': `${JSON.stringify({ name: 'app', scripts: { test: 'vitest' }, dependencies: { react: '^19.0.0', taigent: '^0.0.1' }, devDependencies: { vitest: '^3.0.0' } }, null, 2)}\n`,
@@ -131,9 +154,9 @@ test('setup --project keeps other skills, MCP servers, settings and dependencies
   assert.equal(status['.codex/config.toml'], 'updated');
   assert.equal(status['package.json'], 'updated');
   assert.equal(status['.gitignore'], 'updated');
-  assert.equal(status['.agents/skills/tdd/SKILL.md'], undefined);
-  assert.equal(await read(h, '.agents/skills/tdd/SKILL.md'), 'agents tdd');
-  assert.equal(await read(h, '.claude/skills/grill-me/SKILL.md'), 'claude grill-me');
+  assert.equal(status['.agents/skills/my-skill/SKILL.md'], undefined);
+  assert.equal(await read(h, '.agents/skills/my-skill/SKILL.md'), 'agents my-skill');
+  assert.equal(await read(h, '.claude/skills/other-skill/SKILL.md'), 'claude other-skill');
 
   assert.deepEqual(JSON.parse(await read(h, '.mcp.json')), { mcpServers: { github: { command: 'github-mcp' }, taiga: MCP_ENTRY }, note: 'kept' });
   assert.match(await read(h, '.mcp.json'), /^ {4}"mcpServers"/m, 'the indentation of the file is kept');
@@ -209,8 +232,66 @@ test('setup --project updates a Taigent skill that differs and removes a Taigent
     { path: '.claude/skills/taiga-setup/notes.md', status: 'removed' },
   ]);
   assert.equal(unstamped(await read(h, '.agents/skills/taiga-setup/SKILL.md')), await readFile(join(REPO_ROOT, '.agents/skills/taiga-setup/SKILL.md'), 'utf8'));
-  for (const dir of ['.agents/skills', '.claude/skills']) assert.deepEqual(await readdir(join(h.cwd, dir)), TAIGENT_SKILLS);
+  for (const dir of ['.agents/skills', '.claude/skills']) assert.deepEqual(await entries(join(h.cwd, dir)), INSTALLED);
   assert.deepEqual(await tree(join(h.cwd, '.claude/skills/taiga-setup')), await tree(join(REPO_ROOT, '.agents/skills/taiga-setup')));
+});
+
+test('setup --project keeps a vendored skill that is your own copy (no taigent version) byte for byte and reports it as kept', async (t) => {
+  const h = await startHarness(t);
+  const own = { '.agents/skills/tdd/SKILL.md': '---\nname: tdd\ndescription: my tdd\n---\n\nMine.\n', '.agents/skills/tdd/notes.md': 'my notes', '.claude/skills/grill-me/SKILL.md': 'my grill-me' };
+  await writeFiles(h, own);
+
+  const dryRun = await setup(h, ['--dry-run', '--json']);
+  assert.equal(dryRun.code, 3, dryRun.stderr);
+  assert.deepEqual(await tree(h.cwd), Object.keys(own).sort(), 'a dry run writes nothing');
+
+  const result = await setup(h, ['--json']);
+
+  assert.equal(result.code, 0, result.stderr);
+  const report = result.json<SetupReport>();
+  assert.deepEqual(report.files, dryRun.json<SetupReport>().files);
+  assert.deepEqual(report.files.filter(({ status }) => status === 'kept'), [
+    { path: '.agents/skills/tdd/', status: 'kept', reason: KEPT_REASON },
+    { path: '.claude/skills/grill-me/', status: 'kept', reason: KEPT_REASON },
+  ]);
+  assert.ok(!report.files.some(({ path, status }) => status !== 'kept' && (path.startsWith('.agents/skills/tdd/') || path.startsWith('.claude/skills/grill-me/'))), JSON.stringify(report.files));
+  assert.deepEqual(report.vendoredSkills, VENDORED);
+  for (const [file, content] of Object.entries(own)) assert.equal(await read(h, file), content, file);
+  assert.deepEqual(await tree(join(h.cwd, '.agents/skills/tdd')), ['SKILL.md', 'notes.md']);
+  // The other copy of each is installed, stamped, as it is not the user's.
+  assert.equal(unstamped(await read(h, '.claude/skills/tdd/SKILL.md')), await readFile(join(REPO_ROOT, '.agents/skills/tdd/SKILL.md'), 'utf8'));
+  assert.equal(unstamped(await read(h, '.agents/skills/grill-me/SKILL.md')), await readFile(join(REPO_ROOT, '.agents/skills/grill-me/SKILL.md'), 'utf8'));
+
+  const again = await setup(h);
+  assert.equal(again.code, 0, again.stderr);
+  assert.match(again.stdout, /^\.agents\/skills\/tdd\/: kept \(your own copy, not installed by taigent\)$/m);
+  assert.match(again.stdout, /^Taigent installed: 0 created, 0 updated, 0 removed, \d+ unchanged, 2 kept\.$/m);
+  assert.match(again.stdout, /^Engineering skills: .*\/setup-matt-pocock-skills/m);
+  assert.equal(await read(h, '.agents/skills/tdd/SKILL.md'), own['.agents/skills/tdd/SKILL.md']);
+  const dryAgain = await setup(h, ['--dry-run']);
+  assert.equal(dryAgain.code, 0, 'a kept skill is no change: the dry run exits 0');
+});
+
+test('setup --project updates a vendored skill an older taigent installed and removes its stale files', async (t) => {
+  const h = await startHarness(t);
+  assert.equal((await setup(h)).code, 0);
+  const source = await readFile(join(REPO_ROOT, '.agents/skills/tdd/SKILL.md'), 'utf8');
+  await writeFiles(h, {
+    '.agents/skills/tdd/SKILL.md': olderStamp(`${source}\nOld text.\n`, '0.0.1'),
+    '.agents/skills/tdd/old-notes.md': 'stale',
+  });
+
+  const result = await setup(h, ['--json']);
+
+  assert.equal(result.code, 0, result.stderr);
+  assert.deepEqual(result.json<SetupReport>().files.filter(({ status }) => status !== 'unchanged'), [
+    { path: '.agents/skills/tdd/SKILL.md', status: 'updated' },
+    { path: '.agents/skills/tdd/old-notes.md', status: 'removed' },
+  ]);
+  assert.equal(unstamped(await read(h, '.agents/skills/tdd/SKILL.md')), source);
+  assert.deepEqual(await tree(join(h.cwd, '.agents/skills/tdd')), await tree(join(REPO_ROOT, '.agents/skills/tdd')));
+  const check = await h.taigent(['skills', 'check'], { env: OFFLINE });
+  assert.equal(check.code, 0, check.stdout);
 });
 
 test('setup --project --dry-run lists the changes, writes nothing and exits 3', async (t) => {

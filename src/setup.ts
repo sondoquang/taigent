@@ -1,14 +1,16 @@
 // Setup: installs Taigent from the running taigent package. `setupUser` (`taigent setup`) installs into the user config
 // of every client found in the home directory (Claude Code, Codex, OMP) the Taigent skills and the `taiga` MCP server
 // as the global `taigent mcp`. `setupProject` (`setup --project`) installs into a repository everything Taigent needs:
-// the Taigent skills (.agents/skills and the .claude/skills copy), the `taiga` MCP server entries (.mcp.json,
-// .codex/config.toml) run from node_modules, the headless kit, the `.gitignore` lines of the local copies (BA preview,
-// snapshot) and the `taigent` devDependency from GitHub (`TAIGENT_DEPENDENCY`). Every skill it installs carries this version
+// the Taigent skills (.agents/skills and the .claude/skills copy), the vendored engineering skills of skills-lock.json
+// (`VENDOR_SOURCE`) with their MIT notice, the `taiga` MCP server entries (.mcp.json, .codex/config.toml) run from
+// node_modules, the headless kit, the `.gitignore` lines of the local copies (BA preview, snapshot) and the `taigent`
+// devDependency from GitHub (`TAIGENT_DEPENDENCY`). Every skill it installs carries this version
 // (`metadata.taigent-version`). Offline; never runs npm or logs in. Only Taigent's own files and entries are written:
-// other skills, servers, keys, ignore lines and dependencies stay as they are. Every file is read and merged before the
-// first write (`FilePlan`), so a file that cannot be merged leaves everything untouched. `checkInstall` then reports, for
-// both scopes, the Taigent skills older than this taigent and the copies installed both for the user and in the
-// working directory (with the one each client uses); it never removes anything.
+// other skills, servers, keys, ignore lines and dependencies stay as they are, and so does a vendored skill without a
+// taigent version (the user's own copy). Every file is read and merged before the first write (`FilePlan`), so a file
+// that cannot be merged leaves everything untouched. `checkInstall` then reports, for both scopes, the Taigent skills
+// older than this taigent and the copies installed both for the user and in the working directory (with the one each
+// client uses); it never removes anything.
 
 import { mkdir, readFile, realpath, stat } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
@@ -29,6 +31,24 @@ const PACKAGE_ROOT = fileURLToPath(new URL('..', import.meta.url));
  * `.codex/rules/`.
  */
 const HEADLESS_KIT: readonly string[] = ['tools/taiga/allowlist.txt', 'tools/taiga/omp-guard.mjs', '.codex/hooks/taigent-shell-guard.mjs', '.codex/rules/taigent.rules'];
+
+/** The `source` in skills-lock.json of the vendored engineering skills `setup --project` installs beside the Taigent skills. */
+const VENDOR_SOURCE = 'mattpocock/skills';
+
+/** Their license notice, in the package root; `setup --project` writes it into each skills directory as `THIRD_PARTY_NOTICES.md`. */
+const VENDOR_NOTICE = 'THIRD_PARTY_NOTICES.md';
+
+/** Why `setup --project` leaves a vendored skill without a taigent version as it is. */
+const KEPT_REASON = 'your own copy, not installed by taigent';
+
+/** The vendored engineering skills of the running taigent: the skills-lock.json entries from `VENDOR_SOURCE`, sorted. */
+async function vendoredSkills(): Promise<string[]> {
+  const lock = JSON.parse(await readFile(join(PACKAGE_ROOT, 'skills-lock.json'), 'utf8')) as { skills: Record<string, { source: string }> };
+  return Object.entries(lock.skills)
+    .filter(([, { source }]) => source === VENDOR_SOURCE)
+    .map(([name]) => name)
+    .sort();
+}
 
 /**
  * The variables Codex forwards to the `taiga` server: Codex passes a stdio server only a few variables, so env_vars
@@ -174,22 +194,27 @@ export const USER_CLIENTS: readonly { name: string; label: string; markers: stri
 const GITIGNORE_COMMENT = '# Taigent: local copies, never committed (the BA preview, whose edits taiga-apply-backlog carries into backlog.yaml; the snapshot of taigent snapshot)';
 const GITIGNORE_LINES: readonly string[] = ['taiga/*/preview.md', 'taiga/*/.preview/', 'taiga/*/snapshot.json'];
 
-export type SetupStatus = 'created' | 'updated' | 'unchanged' | 'removed';
+/** `kept`: a vendored skill directory without a taigent version (the user's own copy), left as it is (`setup --project`). */
+export type SetupStatus = 'created' | 'updated' | 'unchanged' | 'removed' | 'kept';
 
 export interface SetupFile {
-  /** `/`-separated; relative to the repository root (`setup --project`), or `~/...` under the home directory. */
+  /** `/`-separated; relative to the repository root (`setup --project`), or `~/...` under the home directory. A `kept` skill is its directory, ending in `/`. */
   path: string;
   status: SetupStatus;
+  /** Why a `kept` entry was left as it is. */
+  reason?: string;
 }
 
 /** A client `taigent setup` configured (its user skills directory and MCP config, `~/...`), or skipped and why. */
 export type SetupClient = { name: string; status: 'configured'; skills: string; mcp: string } | { name: string; status: 'skipped'; reason: string };
 
 export interface SetupReport {
-  /** Every file setup wrote, would write (dry run), removed or found up to date, sorted by path. */
+  /** Every file setup wrote, would write (dry run), removed, found up to date or kept, sorted by path. */
   files: SetupFile[];
   /** `taigent setup` only: every client it knows, in a fixed order. */
   clients?: SetupClient[];
+  /** `setup --project` only: the vendored engineering skills now in the repository (installed by taigent or kept), sorted. */
+  vendoredSkills?: string[];
 }
 
 /** An installed Taigent skill older than the running taigent (`version`: its `metadata.taigent-version`, null when it has none). */
@@ -379,8 +404,8 @@ function mergeCodexToml(file: string, text: string | undefined, codex: McpServer
 
 /**
  * The files one setup writes under `root`: each one is planned (compared with what is there) before any is written, so
- * a SetupError while planning leaves `root` untouched. The Taigent skill directories are planned whole, each skill as
- * `skillContent` makes it. Reported paths start with `shownRoot` (`~/` for the home directory).
+ * a SetupError while planning leaves `root` untouched. The skill directories it installs are planned whole, each skill
+ * as `skillContent` makes it. Reported paths start with `shownRoot` (`~/` for the home directory).
  */
 class FilePlan {
   readonly files: SetupFile[] = [];
@@ -414,11 +439,27 @@ class FilePlan {
     await this.file(path, merge(text, this.shownRoot + path));
   }
 
-  /** Plans copying the Taigent skills of the running taigent into `dir` (relative to the root). */
-  async skills(dir: string): Promise<void> {
-    const comparison = await compareSkillDirs(join(PACKAGE_ROOT, SKILLS_SOURCE), join(this.root, dir), this.skillContent);
+  /** Plans copying skills of the running taigent into `dir` (relative to the root): its Taigent skills, or exactly `names`. */
+  async skills(dir: string, names?: readonly string[]): Promise<void> {
+    const comparison = await compareSkillDirs(join(PACKAGE_ROOT, SKILLS_SOURCE), join(this.root, dir), this.skillContent, names);
     this.skillCopies.push({ dir, comparison });
     for (const { skill, file, status } of comparison.files) this.files.push({ path: `${this.shownRoot}${dir}/${skill}/${file}`, status: SKILL_STATUS[status] });
+  }
+
+  /**
+   * Plans the vendored skills `names` in `dir` (relative to the root): one that is absent, or that a taigent installed
+   * (its `SKILL.md` has a taigent version), is copied like a Taigent skill; one without a taigent version is the user's
+   * own copy, kept as it is and reported once as `kept`. A vendored skill directory is never removed.
+   */
+  async vendoredSkills(dir: string, names: readonly string[]): Promise<void> {
+    const install: string[] = [];
+    for (const name of names) {
+      const skill = `${dir}/${name}/`;
+      const text = (await readExisting(join(this.root, skill, 'SKILL.md')))?.toString('utf8');
+      if ((await exists(this.root, skill)) && (text === undefined || skillVersion(text) === undefined)) this.files.push({ path: this.shownRoot + skill, status: 'kept', reason: KEPT_REASON });
+      else install.push(name);
+    }
+    await this.skills(dir, install);
   }
 
   /** Writes every planned change (unless `dryRun`) and returns the report. */
@@ -440,14 +481,20 @@ export async function setupProject(root: string, { dryRun }: { dryRun: boolean }
     throw new SetupError('setup --project installs taigent into another repository; this is the running taigent itself');
   }
   const version = await taigentVersion();
+  const vendored = await vendoredSkills();
+  const notice = await readFile(join(PACKAGE_ROOT, VENDOR_NOTICE));
   const plan = new FilePlan(root, stamped(version));
-  for (const dir of [SKILLS_SOURCE, SKILLS_TARGET]) await plan.skills(dir);
+  for (const dir of [SKILLS_SOURCE, SKILLS_TARGET]) {
+    await plan.skills(dir);
+    await plan.vendoredSkills(dir, vendored);
+    if (vendored.length > 0) await plan.file(`${dir}/${VENDOR_NOTICE}`, notice);
+  }
   for (const path of HEADLESS_KIT) await plan.file(path, await readFile(join(PACKAGE_ROOT, path)));
   await plan.merge('.mcp.json', (text, file) => mergeMcpJson(file, text, PROJECT_SERVER.json));
   await plan.merge('.codex/config.toml', (text, file) => mergeCodexToml(file, text, PROJECT_SERVER.codex));
   await plan.merge('package.json', (text) => mergePackageJson(text, TAIGENT_DEPENDENCY));
   await plan.merge('.gitignore', mergeGitignore);
-  return plan.commit(dryRun);
+  return { ...(await plan.commit(dryRun)), vendoredSkills: vendored };
 }
 
 /** Whether `path` under `home` exists: a directory when it ends in `/`. */

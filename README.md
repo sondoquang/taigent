@@ -20,12 +20,15 @@ npx taigent setup --project
 
 The first command installs the `taigent` CLI and the Taiga MCP server into `node_modules` (nothing system-wide): npm
 fetches taigent from GitHub and builds it, and creates `package.json` if the project has none. `taigent setup
---project` then adds the Taigent skills to `.agents/skills/` (Codex) and `.claude/skills/` (Claude Code), the `taiga`
-MCP server to `.mcp.json` and `.codex/config.toml`, the headless kit (`tools/taiga/allowlist.txt`,
-`tools/taiga/omp-guard.mjs`, `.codex/hooks/`, `.codex/rules/`), the `.gitignore` lines of the BA preview working copies
-(`taiga/*/preview.md`, `taiga/*/.preview/`), and `taigent` in `devDependencies` as `github:sondoquang/taigent`
-(`package-lock.json` records the commit). It keeps your other skills, servers and settings, and lists every file it
-wrote (`--dry-run` shows them first). Run it in **your own terminal**: when you have no Taiga login yet, it then logs
+--project` then adds the Taigent skills to `.agents/skills/` (Codex) and `.claude/skills/` (Claude Code), with the
+engineering skills of [mattpocock/skills](https://github.com/mattpocock/skills) (`grill-me`, `to-spec`, `tdd`,
+`implement`, …, and their MIT notice) for the development work, the `taiga` MCP server to `.mcp.json` and
+`.codex/config.toml`, the headless kit (`tools/taiga/allowlist.txt`, `tools/taiga/omp-guard.mjs`, `.codex/hooks/`,
+`.codex/rules/`), the `.gitignore` lines of the BA preview working copies (`taiga/*/preview.md`, `taiga/*/.preview/`),
+and `taigent` in `devDependencies` as `github:sondoquang/taigent` (`package-lock.json` records the commit). It keeps
+your other skills (your own copy of an engineering skill too), servers and settings, and lists every file it wrote
+(`--dry-run` shows them first); once, after restarting your agent, run `/setup-matt-pocock-skills` so the engineering
+skills know your issue tracker and domain docs. Run it in **your own terminal**: when you have no Taiga login yet, it then logs
 you in (step 2's questions), and it checks the login and the MCP server (`Login: …`, `MCP server: ok …`). Run by an
 agent, it never asks for a password: it says to run `npx taigent login` yourself.
 
@@ -83,6 +86,11 @@ transcript into draft requirements and questions), then model, specify, check, p
 refine, change requests, UAT and `/taiga-ba-daily` for today's agenda. The requirements live in
 `taiga/<slug>/requirements.yaml`, traced to the backlog (`npx taigent trace`); the flow and its human gates are in
 [docs/ba/workflow.md](docs/ba/workflow.md).
+
+Developers pick a story up in the code repository with "work on #84" (`/taiga-ticket-context`): it reads the story,
+task or issue from Taiga (description, acceptance criteria, tasks, comments, attachments) into the session, then you
+choose the engineering skill to work with (`/grill-with-docs`, `/wayfinder`, `/to-spec`, `/tdd`…), which
+`taigent setup --project` installs too. See [docs/ba/workflow.md](docs/ba/workflow.md) §From story to code.
 
 ### 6. Optional: your tickets on Telegram
 

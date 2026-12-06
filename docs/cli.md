@@ -420,6 +420,8 @@ command prints the same operations, writes nothing and exits 2 when there are ch
 - `taigent pull --project <slug> [--key <KEY>] [--keep-manifest] [--json]`: writes Taiga's values of a backlog item,
   or of every blocked item, into `backlog.yaml` and makes them their baseline in `state.json`; reads Taiga, writes
   local files only. See [Pull](#pull).
+- `taigent show --project <slug> <ref> [--json]`: the full context of one user story, task or issue, assigned to
+  anyone; read-only. See [Show](#show).
 - `taigent tickets`, `taigent status`, `taigent comment`, `taigent due`, `taigent notify`: see [Tickets](#tickets),
   [Status and comment](#status-and-comment), [Due](#due) and [Notify](#notify).
 - `taigent projects [--project <slug>] [--json]`: the Taiga projects you are a member of, or the issue values of one
@@ -1750,53 +1752,106 @@ project slug, like `missingEffort`): a closing day in such a run may be later th
 gap over 60 seconds starts a new run; a run of 2 is not listed. `notes.missingEffort` lists the tickets with neither
 Spent Time nor an estimate.
 
+## Show
+
+`taigent show --project <slug> <ref> [--json]` prints everything a developer's agent needs to work on one user story,
+task or issue of the project in a code repository, whoever it is assigned to: where it stands, what it asks and what
+was said about it. Read-only. The ref is `84` or `#84`; refs are unique per project across epics, stories, tasks and
+issues.
+
+It reads `GET /projects/by_slug`, then resolves the ref with `GET /resolver?project=<slug>&ref=<ref>` (taiga-back
+answers the key of the first item with that ref among the epics, user stories, tasks and issues: `epic`, `us`, `task`
+or `issue`). An epic, or a ref no item of the project has, is exit 2 (kind `usage`): `#3 of vigo-auth is an epic: show
+takes the ref of a user story, task or issue`, `no user story, task or issue #999 in vigo-auth: show takes the ref of a
+user story, task or issue`. A missing or malformed ref, or a second one, is a usage error before Taiga is contacted.
+Then it reads the item's detail (`GET /userstories/<id>`, `/tasks/<id>` or `/issues/<id>`: lists leave the description
+out), its custom attribute values (when the project defines attributes for its type), its history
+(`GET /history/<userstory|task|issue>/<id>`, for the comments), its attachments
+(`GET /<userstories|tasks|issues>/attachments?object_id=&project=`), and as needed the project's sprints, a task's
+story, a story's tasks (`GET /tasks?user_story=<id>`, then each task's detail for its description) and an issue's
+types, severities and priorities. Usernames come from the project's members.
+
+`--json` prints the `TicketContext` (`src/show.ts`); a field the item does not have is `null` or empty:
+
+```json
+{ "project": { "id", "slug", "name" }, "type": "story" | "task" | "issue", "id", "ref", "subject", "url",
+  "status": { "name", "isClosed" }, "isBlocked", "blockedNote", "assignees": ["<username>", …], "dueDate",
+  "sprint": { "id", "name", "start", "finish" } | null, "tags": [ … ], "key", "description",
+  "customAttributes": { "<attribute name>": <value>, … }, "points", "epics": [{ "ref", "subject" }],
+  "story": { "ref", "subject", "status" } | null,
+  "tasks": [{ "ref", "subject", "status", "isClosed", "assignee", "description" }],
+  "issue": { "type", "severity", "priority" } | null,
+  "attachments": [{ "name", "url", "size", "description" }], "comments": [{ "at", "author", "text" }] }
+```
+
+`url` is the item's page on Taiga's web front, the API URL without `/api/v1` (`https://taiga.example/api/v1` →
+`https://taiga.example/project/<slug>/us/<ref>`, `/task/<ref>` or `/issue/<ref>`). `assignees` holds a story's
+assignees (`assigned_users`) or a task's or issue's assignee. `key` is the backlog item key of its `src:<key>` tag,
+upper case as in the manifests (Taiga stores tags lower case), or `null` for a hand-made item. `description` is the
+full Markdown. `customAttributes` holds only the attributes with a value, by name. `points` (a story's total points),
+`epics` and `tasks` (with each task's description) are a story's; `story` is a task's parent story; `issue` is an
+issue's type, severity and priority names. `comments` are the history's comments that are not deleted, oldest first,
+`author` being the username Taiga gives.
+
+Without `--json` it prints a block: `#84 Login form (user story, In progress)`, then `URL:`, `Project:`, `Key:`,
+`Assignees:`, `Due:`, `Sprint:` (`Sprint 3 (2026-12-01 – 2026-12-14)`), `Blocked:` (only when blocked), `Points:` and
+`Epics:` (a story), `Story:` (a task), `Issue:` (an issue: type, severity, priority) and `Tags:`; then `Description:`
+with the description verbatim, `Tasks:` (a story: `  #85 Build form (In progress, alice)`, its description indented
+below), `Custom attributes:`, `Attachments:` (`  mockup.png (2048 bytes): <url> – <description>`) and `Comments:`
+(`  <at> <author>:`, the text indented below); an empty list shows `(none)`.
+
 ## Status and comment
 
-`taigent status --project <slug> <ref> <status> [--spent <hours>] [--tested] [--reason <text>] [--json]` moves the user's ticket `#<ref>` of one project to a
-status; `taigent comment --project <slug> <ref> <text> [--json]` adds a comment to it. Both write at once, without
-`--yes`: they touch one **ticket** (`GLOSSARY.md`) of the user, named on the command line, which is the request
-itself (the skill `taiga-update-ticket` runs them from a chat message). The ref is `84` or `#84`. The words after it
-are joined with spaces, so `status --project vigo-auth 84 Ready for test` needs no quotes (PowerShell 5.1 mangles
-them); the status matches a status of the project by name (trimmed, any case) or slug. Words after `--` are taken as
-they are, so a text that starts with `-` goes there (`comment --project vigo-auth 84 -- -x was the cause`), and so
-does a text spanning lines when passed as one argument. `projects --project <slug>` lists
+`taigent status --project <slug> <ref> <status> [--spent <hours>] [--tested] [--reason <text>] [--json]` moves the
+user's ticket or task `#<ref>` of one project to a status; `taigent comment --project <slug> <ref> <text> [--json]`
+adds a comment to it. Both write at once, without `--yes`: they touch one **ticket** (`GLOSSARY.md`) of the user, or
+one task assigned to the user, named on the command line, which is the request itself (the skill
+`taiga-update-ticket` runs them from a chat message). The ref is `84` or `#84`. The words after it are joined with
+spaces, so `status --project vigo-auth 84 Ready for test` needs no quotes (PowerShell 5.1 mangles them); the status
+matches a status of the item's type (user story or task statuses) of the project by name (trimmed, any case) or slug.
+Words after `--` are taken as they are, so a text that starts with `-` goes there (`comment --project vigo-auth 84 --
+-x was the cause`), and so does a text spanning lines when passed as one argument. `projects --project <slug>` lists
 the project's statuses.
 
 Both read `GET /users/me`, `GET /projects/by_slug` and the user's stories of the project
-(`GET /userstories?assigned_users=<me>&project=<id>`); a ref that is not one of them (someone else's story, or no
-such story) is exit 2, nothing written. `status` then reads `GET /userstory-statuses?project=<id>` (an unknown status:
-exit 2, listing the project's statuses) and sends `PATCH /userstories/<id>` with `{ status, version }` (plus `comment`
-with `--reason`); when the ticket already has that status it writes nothing and exits 0. `comment` sends
-`{ comment, version }`, which Taiga keeps in the story's history.
-A story changed on Taiga since it was read is a `conflict` (exit 5) with `key: "#<ref>"`.
-Moving a ticket to a closed status (`Done`, `Archived`) closes it: Taiga records its closing time, which
-[Tickets](#tickets) reports (3 or more closed within a minute show as a bulk close).
+(`GET /userstories?assigned_users=<me>&project=<id>`), then, when the ref is none of them, the user's tasks of the
+project (`GET /tasks?assigned_to=<me>&project=<id>`); a ref that is neither (someone else's story or task, an epic or
+issue, or no such item) is exit 2, nothing written: `#84 is not a ticket or task of son.do in vigo-auth (no user story
+or task #84 assigned to them)`. `status` then reads `GET /userstory-statuses?project=<id>` or
+`GET /task-statuses?project=<id>` (an unknown status: exit 2, listing them) and sends `PATCH /userstories/<id>` or
+`PATCH /tasks/<id>` with `{ status, version }` (plus `comment` with `--reason`); when the item already has that status
+it writes nothing and exits 0. `comment` sends `{ comment, version }`, which Taiga keeps in the item's history.
+An item changed on Taiga since it was read is a `conflict` (exit 5) with `key: "#<ref>"`.
+Moving an item to a closed status (`Done`, `Archived` of a story, `Closed` of a task) closes it: Taiga records its
+closing time, which [Tickets](#tickets) reports (3 or more closed within a minute show as a bulk close).
 
-Moving a ticket into `Ready for test` or `Done` (template names, any case) finishes the developer's part, so it needs
-the hours spent: the story's custom attribute "Spent Time" (found by name, trimmed, any case) must hold a number on
-Taiga already, or come with `--spent <hours>` (a number above 0, e.g. `3` or `1.5`). `--spent` is written first, with
-`PATCH /userstories/custom-attributes-values/<id>` (`{ attributes_values, version }`, the story's other values kept),
-then the status; it also works with any other status, and writes nothing when the story already holds that number.
-Moving a ticket into `Done` also needs `--tested`: the user confirms it was tested and passed (`taiga-update-ticket`
-asks first). Moving a ticket whose due date is before today (local, the clock of [Tickets](#tickets), `TAIGENT_NOW`
-included) into `Ready for test` or `Done` also needs `--reason <text>`, why it is late: it goes in the same `PATCH` as
-the status, as its comment, so the story's history keeps it on the move itself, where [Tickets](#tickets) reads its
-**Late reason**. A move on the due date needs none; nor does a move into another status, and `--reason` with a status
-the ticket already has writes nothing. Without them it is exit 2 and nothing is written: `#84 has no Spent Time:
-moving it to Ready for test needs the hours you spent, e.g. taigent status --project vigo-auth 84 --spent 3 Ready for
-test`, `moving #84 to Done needs --tested: confirm that it was tested and passed`, or `#84 was due 2026-11-18: moving
-it to Ready for test needs the reason it is late, e.g. taigent status --project vigo-auth 84 --reason '<why>' Ready for
-test`. A project without a story "Spent Time" attribute needs no hours, but `--spent` there is exit 2. `--spent`,
-`--tested` and `--reason` on another command, a `--spent` that is not a number above 0, or an empty `--reason`, are a
-usage error (exit 2) before Taiga is contacted.
+Moving a ticket into `Ready for test` or `Done`, or a task into `Ready for test` or `Closed` (template names, any case),
+finishes the developer's part, so it needs the hours spent: the item's custom attribute "Spent Time" (a user story
+attribute for a ticket, a task attribute for a task; found by name, trimmed, any case) must hold a number on Taiga
+already, or come with `--spent <hours>` (a number above 0, e.g. `3` or `1.5`). `--spent` is written first, with
+`PATCH /userstories/custom-attributes-values/<id>` or `PATCH /tasks/custom-attributes-values/<id>`
+(`{ attributes_values, version }`, the item's other values kept), then the status; it also works with any other
+status, and writes nothing when the item already holds that number. Moving a ticket into `Done` or a task into
+`Closed` also needs `--tested`: the user confirms it was tested and passed (`taiga-update-ticket` asks first). Moving
+an item whose due date is before today (local, the clock of [Tickets](#tickets), `TAIGENT_NOW` included) into one of
+those statuses also needs `--reason <text>`, why it is late: it goes in the same `PATCH` as the status, as its comment,
+so the item's history keeps it on the move itself, where [Tickets](#tickets) reads its **Late reason**. A move on the
+due date needs none; nor does a move into another status, and `--reason` with a status the item already has writes
+nothing. Without them it is exit 2 and nothing is written: `#84 has no Spent Time: moving it to Ready for test needs
+the hours you spent, e.g. taigent status --project vigo-auth 84 --spent 3 Ready for test`, `moving #84 to Done needs
+--tested: confirm that it was tested and passed`, or `#84 was due 2026-11-18: moving it to Ready for test needs the
+reason it is late, e.g. taigent status --project vigo-auth 84 --reason '<why>' Ready for test`. A project without a
+"Spent Time" attribute for the item's type needs no hours, but `--spent` there is exit 2 (`vigo-auth has no task
+attribute "Spent Time": --spent has nowhere to go`). `--spent`, `--tested` and `--reason` on another command, a
+`--spent` that is not a number above 0, or an empty `--reason`, are a usage error (exit 2) before Taiga is contacted.
 
 Text output: `#84 Login form (vigo-auth): In progress → Ready for test, Spent Time none → 3h` (`, Spent Time …` only
 with `--spent`; `, Spent Time already 3h` when it held it; `, with the reason` when `--reason` was saved),
 `#84 Login form (vigo-auth) is already Done: nothing changed`, or `Commented on #84 Login form (vigo-auth)`.
 `status --json` prints
-`{ "ticket": { "id", "ref", "subject", "project": { "id", "slug", "name" } }, "from", "to", "isClosed", "changed", "spentTime", "reason" }`
-(`isClosed`: whether `to` is a closed status; `spentTime`: `{ "from", "to", "changed" }` with `--spent`, else null;
-`reason`: the `--reason` saved with the move, else null);
+`{ "ticket": { "type", "id", "ref", "subject", "project": { "id", "slug", "name" } }, "from", "to", "isClosed", "changed", "spentTime", "reason" }`
+(`type`: `story` for a ticket, `task` for a task; `isClosed`: whether `to` is a closed status; `spentTime`:
+`{ "from", "to", "changed" }` with `--spent`, else null; `reason`: the `--reason` saved with the move, else null);
 `comment --json` prints `{ "ticket", "comment" }`.
 
 ## Due
@@ -1817,7 +1872,7 @@ exits 0, so approving the same re-plan twice is harmless. A story changed on Tai
 Text output: `#84 Login form (vigo-auth): due date 2026-11-20 → 2026-11-24` (`none` when it had no due date;
 `, with a comment` appended when one was added), `#84 Login form (vigo-auth) is already due 2026-11-24: nothing
 changed`, or `… is already due 2026-11-24: commented only`. `--json` prints
-`{ "ticket": { "id", "ref", "subject", "project": { "id", "slug", "name" } }, "from", "to", "changed", "comment" }`:
+`{ "ticket": { "type": "story", "id", "ref", "subject", "project": { "id", "slug", "name" } }, "from", "to", "changed", "comment" }`:
 `from` the previous due date (`YYYY-MM-DD`, or `null`), `to` the new one, `changed` false when the due date was already
 `to` (not written), `comment` the comment added or `null`.
 
@@ -1961,7 +2016,8 @@ offline and need no `TAIGA_*` variable. `skills check --json` prints
 | `taiga-plan-sprint` | User only (as above) | Sprint Planning of a Scrum project: `taigent sprint list --json` and `taigent report --json` (sprints, velocity from the points done in the last closed sprints, stories outside the sprints) → proposes the next sprint's name, days and the ready, unblocked stories up to the velocity → the team states the Sprint Goal, days and stories → `taigent sprint create --dry-run` → asks → `--yes`, then `taigent sprint add --dry-run` (the confirmed stories only) → `--yes` |
 | `taiga-status-report` | Model or user | Read-only report by sprint and by epic, or one quick count/lookup, through Taiga MCP read tools only (`listMilestones`, `getMilestone`, `getMilestoneStats`, `listEpics`, `listUserStories`, `getUserStory`, `advancedSearch`); hands questions about your own tickets to `taiga-my-tickets` |
 | `taiga-my-tickets` | Model or user | Read-only report of your tickets: in one Scrum project, its current sprint (or the sprint named) with `--project --sprint`; otherwise a period (the current week, Monday to Sunday, by default), split into Kanban and Scrum projects when both are in it, the Scrum ones kept to their current sprint (`--sprint current`) unless a past period is named. `taigent tickets --json` is the only shell command it runs. The report is laid out as header, summary by progress group and due status, finished by day, plan by day, by project, sprint work, warnings, re-plan proposal (nothing written until approved, and how to approve it), notes (bulk closes, missing effort), in the user's language |
-| `taiga-update-ticket` | Model or user (`policy.allow_implicit_invocation: true`) | Finds the tickets a request names (`taigent tickets --json`; "close them"/"đóng hết" = the end-of-day reminder's list), then `taigent status` / `taigent comment` per ticket, at once (close = `Ready for test`; `Done` only on explicit request with confirmation the tickets were tested); "approve the re-plan"/"duyệt re-plan" = one `taigent due --project <p> <ref> <proposedDueDate> -- <comment>` per `replan` entry, rebuilt from `taigent tickets --json`; reports each outcome |
+| `taiga-update-ticket` | Model or user (`policy.allow_implicit_invocation: true`) | Finds the tickets and tasks a request names (`taigent tickets --json`, its sprint work for tasks; "close them"/"đóng hết" = the end-of-day reminder's list), then `taigent status` / `taigent comment` per ticket or task, at once (close = `Ready for test`; `Done`, a task's `Closed`, only on explicit request with confirmation it was tested); "approve the re-plan"/"duyệt re-plan" = one `taigent due --project <p> <ref> <proposedDueDate> -- <comment>` per `replan` entry, rebuilt from `taigent tickets --json`; reports each outcome |
+| `taiga-ticket-context` | Model or user (`policy.allow_implicit_invocation: true`) | The bridge from Taiga to code: picks one story, task or issue (named, or from `taigent tickets --json`), reads it with `taigent show --json` (and a task's parent story), adds the requirements and analysis traced to its key when `taiga/<slug>/requirements.yaml` exists (`taigent trace --json`) and a linked spec issue (`gh issue view`), writes a brief quoting the criteria verbatim with the gaps, then lists the engineering skills present and leaves the choice to the developer (it pre-approves no `Skill(...)`); on request comments decisions and links back with `taigent comment`; statuses go through `taiga-update-ticket` |
 | `taiga-dashboard` | Model or user (`policy.allow_implicit_invocation: true`) | Read-only **Dashboard** of one project for the user's **Role** (Developer, Product Owner or Business Analyst; asked when the request names none, never stored): `taigent metrics --json`, the one shell command it runs, with that role's metrics first, in glossary terms and the user's language |
 | `taiga-ba-discover` | Model or user (`policy.allow_implicit_invocation: true`) | BA kick-off: problem, current state, objectives with KPIs, scope, risks, stakeholders, governance, BA approach → `analysis/brief.md`, `glossary.md`, stakeholders and `BR-n` in `requirements.yaml`; records the `scope`/`governance` decisions the user reports. `taigent validate`, `trace`. Writes files only |
 | `taiga-ba-elicit` | Model or user (as above) | Prepares a session (plan, questions per stakeholder) or processes notes, transcripts, emails, documents into numbered notes, `draft` requirements citing note lines, rules, questions and glossary terms; `elicitation` decision on the user's word. Writes files only |
@@ -1975,7 +2031,7 @@ offline and need no `TAIGA_*` variable. `skills check --json` prints
 | `taiga-ba-uat` | Model or user (as above) | UAT plan and cases from the scenarios and rules of a release's or sprint's stories, results the testers report, bugs through `taiga-plan-backlog`, gaps as change requests, sign-off, release notes, evaluation against the brief's KPIs. Writes files only |
 | `taiga-ba-daily` | Model or user (as above) | Read-only BA agenda: `taigent validate`, `trace --json`, `metrics --json` (Business Analyst section), `tickets` of today → next workflow step, questions by stakeholder, pending change requests, gaps, items awaiting review |
 
-Their `allowed-tools` pre-approve only `npx taigent validate|preview|plan|apply|bootstrap|upload|tickets|status|comment|due|snapshot|adopt|pull|metrics|trace|report|sprint`
+Their `allowed-tools` pre-approve only `npx taigent validate|preview|plan|apply|bootstrap|upload|tickets|status|comment|due|snapshot|adopt|pull|metrics|trace|report|sprint|show`
 and `npx taigent review approve|request-changes|comment|resolve` (as
 `Bash(...)` and, for Claude Code's Windows PowerShell tool, `PowerShell(...)` rules), Taiga MCP read tools, `gh issue view`
 and `Skill(...)` of another Taigent skill (`prd-to-taiga` reads the PRD issue and runs `taiga-plan-backlog`); every
@@ -1983,8 +2039,9 @@ skill that pre-approves a plan-gated writing command (`apply`, `bootstrap`, `upl
 so is `taiga-review-backlog`, the one skill that pre-approves `review approve` and `review request-changes` (a verdict
 is the reviewer's decision; `taiga-plan-backlog` has only `review resolve`, and the headless allowlist no `review`
 command) (`test/skills.test.ts` enforces these rules). They grant, not restrict: the gate before `--yes` is the skill's explicit
-confirmation step. `status`, `comment` and `due` edit one of the user's own tickets that the request names, so
-`taiga-update-ticket` runs on its own.
+confirmation step. `status` and `comment` edit one of the user's own tickets or tasks, and `due` one of their tickets,
+that the request names, so `taiga-update-ticket` runs on its own; `taiga-ticket-context` runs on its own too: `show`,
+`tickets` and `trace` only read, and it comments only on request.
 Codex's skill docs do not document `allowed-tools`; there, approvals come from `.codex/config.toml`, the sandbox, the
 execpolicy rule `.codex/rules/taigent.rules` and, in headless runs, the shell hook `.codex/hooks/taigent-shell-guard.mjs`
 (`docs/headless.md`).
@@ -2080,8 +2137,10 @@ With `--json`, the report gets:
   "reason" }`.
 
 The text form prints one line per step (`Login: …`, `MCP server: …`, or `… check failed: …`), then the next step
-when nothing failed (restart your agents; with `--project`, `npm install` first). Setup never approves an MCP server
-for a client and never runs `npm install`.
+when nothing failed (restart your agents; with `--project`, `npm install` first). With `--project`, a last line says
+to run `/setup-matt-pocock-skills` (Codex: `$setup-matt-pocock-skills`) once in the repository, after restarting the
+agent, so the [engineering skills](#using-the-skills-in-another-project) know its issue tracker and domain docs.
+Setup never approves an MCP server for a client and never runs `npm install`.
 
 ### Setup: skill versions and duplicates
 
@@ -2136,7 +2195,7 @@ A project can install Taigent for its whole team: each member then needs only `n
 
 ```sh
 npm install -D github:sondoquang/taigent   # the CLI and the docs the skills cite, built on install (needs git)
-npx taigent setup --project               # the skills, the MCP entries, the headless kit; taigent from GitHub
+npx taigent setup --project               # the Taigent and engineering skills, the MCP entries, the headless kit; taigent from GitHub
 ```
 
 `taigent setup --project [--dry-run] [--json]` installs into the repository at the working directory everything Taigent needs,
@@ -2145,6 +2204,8 @@ taken from the running taigent:
 | Writes | What |
 |---|---|
 | `.agents/skills/<skill>/`, `.claude/skills/<skill>/` | The Taigent skills (`taiga-*`, `prd-to-taiga`, `ask-taigent`), each `SKILL.md` stamped with the running version ([Setup: skill versions and duplicates](#setup-skill-versions-and-duplicates)). A Taigent skill that differs is replaced; one the running taigent does not ship is removed |
+| `.agents/skills/<skill>/`, `.claude/skills/<skill>/` | The vendored **engineering skills**: every skill `skills-lock.json` pins from [mattpocock/skills](https://github.com/mattpocock/skills) (`grill-me`, `grill-with-docs`, `wayfinder`, `to-spec`, `to-tickets`, `implement`, `tdd`, `code-review`, `pr`, `setup-matt-pocock-skills`, …), stamped like the Taigent skills, so developers can run them on the stories the BA work produced. In each directory, a skill that is absent is created and one a taigent installed (its `SKILL.md` has a `taigent-version`) is made equal to the running taigent's copy, its stale files removed; one without a `taigent-version` is your own copy (e.g. from `npx skills add`) and stays byte for byte, reported once as `kept`. A vendored skill directory is never removed |
+| `.agents/skills/THIRD_PARTY_NOTICES.md`, `.claude/skills/THIRD_PARTY_NOTICES.md` | The MIT notice of the engineering skills, the package's `THIRD_PARTY_NOTICES.md` |
 | `mcpServers.taiga` of `.mcp.json`, `[mcp_servers.taiga]` of `.codex/config.toml` | The Taiga MCP server, `node node_modules/taigent/bin/taigent.js mcp`: the entries of `taiga-setup`, no secrets |
 | `tools/taiga/allowlist.txt`, `tools/taiga/omp-guard.mjs`, `.codex/hooks/taigent-shell-guard.mjs`, `.codex/rules/taigent.rules` | The headless kit, where `run-skill`, the OMP guard and the Codex shell guard look for it ([docs/headless.md](headless.md)) |
 | `devDependencies.taigent` of `package.json` | `github:sondoquang/taigent`, the GitHub repository (moved out of `dependencies`): `package-lock.json` records the commit npm installed, and `npm install -D github:sondoquang/taigent` moves it to the latest commit of `master`. A missing `package.json` is created |
@@ -2155,10 +2216,13 @@ Running it again is safe. Other skills, MCP servers, keys, ignore lines and depe
 table (subtables included) replaced in place or appended, every other line untouched. Every file is merged before the
 first write: a file that is not valid JSON or TOML, or defines `mcp_servers.taiga` other than as a table, is exit 2
 and nothing is written (so is running it in taigent's own repository). It never runs `npm install`. `--dry-run` writes
-nothing and exits 3 when a file would change. `--json` prints `{ "files": [{ "path", "status" }], "login": {...},
-"mcp": {...}, "taigentVersion", "outdatedSkills": [...], "duplicates": [...] }`, every file sorted by path, with
-`status` one of `created`, `updated`, `unchanged` and `removed` (a file of a Taigent skill the running taigent does
-not have); the text form lists the files that change. Then it logs in, checks and reports like `setup`
+nothing and exits 3 when a file would change (a `kept` skill is no change). `--json` prints `{ "files": [{ "path",
+"status" }], "vendoredSkills": [...], "login": {...}, "mcp": {...}, "taigentVersion", "outdatedSkills": [...],
+"duplicates": [...] }`, every file sorted by path, with `status` one of `created`, `updated`, `unchanged`, `removed` (a
+file of a Taigent skill the running taigent does not have, or a stale file of an engineering skill) and `kept` (an
+engineering skill that is your own copy: `path` is its directory, ending in `/`, and `"reason": "your own copy, not
+installed by taigent"`); `vendoredSkills` names the engineering skills now in the repository, installed or kept. The
+text form lists the files that change and the kept skills with their reason. Then it logs in, checks and reports like `setup`
 ([Setup: login and checks](#setup-login-and-checks)); its MCP check starts the entry it wrote,
 `node node_modules/taigent/bin/taigent.js mcp` from the project root, so before `npm install` it is not run (`skipped`,
 exit 0) and says to run `npm install`, then `npx taigent setup --project` again.
@@ -2169,9 +2233,11 @@ the `prepare` script, which compiles `src/` to `dist/` (`tsconfig.build.json`), 
 script. Under `node_modules` Node strips no types, so `bin/taigent.js` runs `dist/` there and the TypeScript sources
 everywhere else. The package (`files` in `package.json`) ships `bin/`, `dist/`, `docs/cli.md`, `docs/headless.md`,
 `docs/taiga/` and `docs/telegram-reply.md` (the docs the skills and `run-skill` cite, read from
-`node_modules/taigent/`) and what `setup --project` installs: the Taigent skills of `.agents/skills/`, `tools/taiga/` (with
-`run-skill`), the Codex hook and rule. `test/package.test.ts` checks the `npm pack` file list against what
-`setup --project` copies and the docs the shipped skills and kit cite.
+`node_modules/taigent/`) and what `setup --project` installs: the Taigent skills and the engineering skills of
+`.agents/skills/`, with `skills-lock.json` (setup reads the engineering skills from it) and `THIRD_PARTY_NOTICES.md`,
+`tools/taiga/` (with `run-skill`), the Codex hook and rule. `test/package.test.ts` checks the `npm pack` file list
+against what `setup --project` copies and the docs the shipped skills and kit cite (the engineering skills' `docs/`
+paths are the project's own docs).
 `setup --project` never approves the MCP server. Each user runs `npx taigent login` once, in their own terminal (whoever
 runs `setup --project` in a terminal without a login is logged in by it), at the project root; the project commits the
 files `setup --project` wrote and each user approves the project server once.
@@ -2189,7 +2255,7 @@ skill checks all of it and names each fix.
 |---|---|
 | 0 | Success; nothing left to change (`setup` without a login and without a terminal: files installed, checks skipped) |
 | 1 | Internal error (bug) |
-| 2 | Usage or configuration error: unknown command/flag, a flag on a command that does not take it (e.g. `--epic`, `--story`, `--ref` or `--keep-manifest` elsewhere than `adopt`/`pull`), missing env var, not logged in, `TAIGA_API_URL` naming another Taiga than the stored login, `login` without a terminal or cancelled, unreadable credential store, unreadable `.env`, credentials in `TAIGA_API_URL`, `apply`/`bootstrap`/`upload` with changes but no `--yes`, `adopt` refusals ([Adopt](#adopt): closed or already tagged item, unknown ref, key or ref taken, missing or wrong parent, a story whose Taiga epics do not include `--epic`), `pull --key` naming an item not in `backlog.yaml` or not on Taiga yet, `backlog.yaml` changed while adopting or pulling (kind `usage`), `tickets` or `sprint create` without valid `--from`/`--to` (`tickets --project --sprint` with them), `tickets --sprint <name>` without `--project`, `tickets --project --sprint` on a Kanban project, before any sprint started or naming no sprint of the project (kind `sprint`), `tickets`/`notify` with an invalid `TAIGENT_NOW`, `--from`/`--to` with another command, `sprint create`/`sprint add` with changes but no `--yes`, `sprint create` on a name taken with other days, `sprint add` with an unknown sprint name or a ref that is no user story of the project, `--out` with another command than `preview`, `skills` outside a repository root, `status`/`comment`/`due` on a ref that is not one of your tickets, `status` with an unknown status, `due` without a valid `YYYY-MM-DD` day, `review` refusals, nothing written ([Review](#review): a key not in `backlog.yaml`, a comment id the item lacks, a missing or unknown subcommand, a malformed key, text after `approve`, a missing text or reply), `notify` without a bot token or a single chat, `setup` on a client config (`~/.claude.json`, `~/.codex/config.toml`, `~/.omp/agent/mcp.json`) it cannot merge or whose `taiga` server command is not on PATH (`taigent` after `npx taigent setup`), `setup --project` with a value, on a `.mcp.json`, `.codex/config.toml` or `package.json` it cannot merge, or in taigent's own repository, `metrics` of a project that is not on Taiga or not visible to the user |
+| 2 | Usage or configuration error: unknown command/flag, a flag on a command that does not take it (e.g. `--epic`, `--story`, `--ref` or `--keep-manifest` elsewhere than `adopt`/`pull`), missing env var, not logged in, `TAIGA_API_URL` naming another Taiga than the stored login, `login` without a terminal or cancelled, unreadable credential store, unreadable `.env`, credentials in `TAIGA_API_URL`, `apply`/`bootstrap`/`upload` with changes but no `--yes`, `adopt` refusals ([Adopt](#adopt): closed or already tagged item, unknown ref, key or ref taken, missing or wrong parent, a story whose Taiga epics do not include `--epic`), `pull --key` naming an item not in `backlog.yaml` or not on Taiga yet, `backlog.yaml` changed while adopting or pulling (kind `usage`), `tickets` or `sprint create` without valid `--from`/`--to` (`tickets --project --sprint` with them), `tickets --sprint <name>` without `--project`, `tickets --project --sprint` on a Kanban project, before any sprint started or naming no sprint of the project (kind `sprint`), `tickets`/`notify` with an invalid `TAIGENT_NOW`, `--from`/`--to` with another command, `sprint create`/`sprint add` with changes but no `--yes`, `sprint create` on a name taken with other days, `sprint add` with an unknown sprint name or a ref that is no user story of the project, `--out` with another command than `preview`, `skills` outside a repository root, `show` without one valid ref, or on an epic or a ref no item of the project has, `status`/`comment` on a ref that is not one of your tickets or tasks, `due` on a ref that is not one of your tickets, `status` with an unknown status, `due` without a valid `YYYY-MM-DD` day, `review` refusals, nothing written ([Review](#review): a key not in `backlog.yaml`, a comment id the item lacks, a missing or unknown subcommand, a malformed key, text after `approve`, a missing text or reply), `notify` without a bot token or a single chat, `setup` on a client config (`~/.claude.json`, `~/.codex/config.toml`, `~/.omp/agent/mcp.json`) it cannot merge or whose `taiga` server command is not on PATH (`taigent` after `npx taigent setup`), `setup --project` with a value, on a `.mcp.json`, `.codex/config.toml` or `package.json` it cannot merge, or in taigent's own repository, `metrics` of a project that is not on Taiga or not visible to the user |
 | 3 | `plan` or `--dry-run` found changes (`setup --dry-run`, `setup --project --dry-run`: a file would change); `skills check` found differing copies |
 | 4 | Manifest (or `review.yaml`) invalid or missing (including a new story without `use_case`/`scenarios`, or an issue type, severity or priority the project does not define, found by `plan`/`apply` after reading Taiga); `pull`: Taiga's values do not fit the manifest (kind `pull`, [Pull](#pull)), no file written; nothing was written to Taiga |
 | 5 | Taiga or network error: HTTP error, unreachable host, login refused, stored login expired or revoked, unknown Application, unknown project (except for `metrics`: exit 2), version conflict, custom attribute name not defined on the project; bootstrap refusals (not admin, unknown role/template, slug mismatch); the Telegram Bot API refusing a `notify` message or unreachable; `setup`'s login check or MCP check failed ([Setup: login and checks](#setup-login-and-checks)) |
@@ -2206,7 +2272,7 @@ skill checks all of it and names each fix.
 | Login | `src/login.ts`, `src/prompt.ts` | `storeLogin`, `removeLogin`, `StoredSession` (a `TaigaAuthorizer`: the stored token, renewed under `login.lock`), `configDir`, the credential stores (`@napi-rs/keyring`, or a 0600 file); terminal-only prompts |
 | MCP | `src/mcp.ts` | `startProxy` (the 127.0.0.1 proxy in front of Taiga for `taiga-mcp-server`), `serveMcp` (loads the server in-process with its `TAIGA_*` set), `checkMcp` (setup's MCP check: spawns the `taiga` entry setup wrote, without a shell, and calls `listProjects` over JSON-RPC; `McpStartError` when its command is not on PATH, exit 2; `McpCheckError`, exit 5) |
 | Operations | `src/operations.ts` | the shape every plan/execute command shares: `Action` → `RESULT`, `summarize(actions, operations)` → `{ changes, summary }`, `tally` for reports, `FILL_ACTIONS` (bootstrap, upload) |
-| Taiga client | `src/taiga/client.ts` | `TaigaClient` (all HTTP, `x-disable-pagination`, PATCH with `version`; item methods keyed by `ItemType`: `listItems`/`createItem`/`updateItem`, `getAttributeValues`/`updateAttributeValues`, `listAttachments`/`uploadAttachment`, `listStatuses(type, projectId)`; `listIssueValues(field, projectId)` for an issue's type, severity and priority; `listAssignedStories` for `tickets`, `editStory` (status, sprint, due date, comment) for `status`, `comment`, `due` and `sprint add`; `listMemberProjects(userId)` for `projects`; `listStories`, `listMilestones`, `getMilestoneStats` for `report`, and `listProjectTasks` for `metrics`; `login`/`refresh` token pairs, `createApplicationToken`/`deleteApplicationTokens`; a `TaigaAuthorizer` option for the stored login), the only place that maps item types and issue value fields to Taiga's endpoint and field names (`TAIGA_ITEM`, `TAIGA_ISSUE_VALUES`), `TaigaError`, `TaigaAuthError` (`credential`: `token`, `password` or `login`), `TaigaConflictError` (OCC refusal; `key` set by the command that planned the write) |
+| Taiga client | `src/taiga/client.ts` | `TaigaClient` (all HTTP, `x-disable-pagination`, PATCH with `version`; item methods keyed by `ItemType`: `listItems`/`createItem`/`updateItem`, `getAttributeValues`/`updateAttributeValues`, `listAttachments`/`uploadAttachment`, `listStatuses(type, projectId)`; `listIssueValues(field, projectId)` for an issue's type, severity and priority; `listAssignedStories` for `tickets`, `editStory` (status, sprint, due date, comment) for `status`, `comment`, `due` and `sprint add`, `listAssignedTasks` and `editTask` (status, comment) for `status` and `comment` on a task; `resolveRef(slug, ref)` (`GET /resolver`), `getItemDetail(type, id)`, `listStoryTasks(storyId)` and `listComments(type, id)` for `show`; `listMemberProjects(userId)` for `projects`; `listStories`, `listMilestones`, `getMilestoneStats` for `report`, and `listProjectTasks` for `metrics`; `login`/`refresh` token pairs, `createApplicationToken`/`deleteApplicationTokens`; a `TaigaAuthorizer` option for the stored login), the only place that maps item types and issue value fields to Taiga's endpoint and field names (`TAIGA_ITEM`, `TAIGA_ISSUE_VALUES`), `TaigaError`, `TaigaAuthError` (`credential`: `token`, `password` or `login`), `TaigaConflictError` (OCC refusal; `key` set by the command that planned the write) |
 | Remote reader | `src/remote.ts` | `readBacklogRemote(backlog, client, slug)`: reads the project, its items, epic links (of epics tagged `src:` or adopted by `ref`), issue values (when the backlog has issues) and attribute values `buildPlan` needs |
 | Managed values | `src/managed.ts` | pure `manifestManagedValues(entry)` and `remoteManagedValues(type, item, remote, attributes, backlogKey)` → `ManagedValues` (plain JSON, also the baseline stored in `state.json`): the fields taigent owns on an item (subject, description, `type:`/`area:` tags, declared custom attributes, an issue's type/severity/priority names, a task's story key, a story's epic keys), projected the same way from the manifest and from Taiga (`backlogKey`, from `backlogKeyOf(backlog)`, resolves a Taiga item to its backlog key: its `src:` tag, else the backlog item naming its `ref`; shared by plan, preview and adopt); `snapshotManagedValues(type, item, manifest, baseline, backlogKey)` projects a `snapshot.json` item the same way (custom attributes taken from the baseline); `differingFields(manifest, remote)` (tags and epic links additive), `remoteEditedFields(baseline, remote, manifest)` (what changed on Taiga since the baseline), `blockedFields(manifest, remote, baseline)` → `{ kind: BlockedKind, fields }` or undefined (the three-way table of [Baseline and remote edits](#baseline-and-remote-edits), shared by `plan` and `preview`), `keyOf(item)`, `isSrcTag(tag)`, `managedTags(tags)`, `issueValueName(values, id)`. Status, assignee, sprint, points and unprefixed tags are outside the projection |
 | Planner | `src/planner.ts` | pure `buildPlan(backlog, remote, state)` (`state`: `items` and `adopted` of `state.json`, whose baselines count via `recordedBaseline(entry, type, id)` of `src/manifest/state.ts`) → `{ plan, baselines, counterparts }` (operations `create`, `update`, `adopt`, `link`, `skip`, orphans, stale links, blocked items and `handMadeChildren`, plus the baseline apply records per key, adopted items included, and `counterparts`: the Taiga item each backlog item is or adopts (`adopting`) with both sides' managed values, for `pull`), or `RefMismatchError` naming the backlog items whose `ref` does not match Taiga (reported as `item-ref` issues of `backlog.yaml`), `LegacyStoryCreateError` naming the stories it would create in the legacy format (the CLI reports them as `story-format` issues of `backlog.yaml`), `UnknownIssueValueError` naming the issue values the project does not define (reported as `issue-value` issues), or `OnCreateValueError` naming the `on_create` names of items to create the project does not define (reported as `on-create-value` issues), `describePlanOperation`, `srcTag(key)` |
@@ -2220,8 +2286,8 @@ skill checks all of it and names each fix.
 | Executor | `src/executor.ts` | `executePlan({ plan, baselines }, client, statePath, customAttributes)`, `describeAppliedOperation` |
 | Bootstrap | `src/bootstrap.ts`, `src/manifest/project.ts` | `loadProject`; `readBootstrapRemote(manifest, client, statePath)`, pure `planBootstrap(manifest, remote)`, `executeBootstrap(plan, project, client, statePath)` |
 | Upload | `src/upload.ts` | `readUploadRemote(docs, backlog, client, slug)` (reads Taiga, hashes files), pure `planUpload(docs, remote, cwd)`, `executeUpload(plan, client, cwd)`, `UploadTooLargeError` (carries `file`) |
-| Skills | `src/skills.ts` | `compareSkills(root)`, `syncSkills(root)`: the Taigent skills (`taiga-*`, `prd-to-taiga`, `ask-taigent`), `.agents/skills/` → `.claude/skills/`; `compareSkillDirs(source, target, content?)` (file by file, `same` included) and `copySkills(source, target, comparison, content?)` for any two directories, a copy holding what `content` makes of each source file (setup: `stampSkillVersion`; `skillVersion` reads it back) |
-| Setup | `src/setup.ts` | `setupUser(home, { dryRun })` and `setupProject(root, { dryRun })` → `SetupReport` (`files: [{ path, status }]`, `clients` for `setupUser`), `SetupError` (exit 2): the offline file part of `setup` and `setup --project` (`FilePlan` plans every file before the first write and writes each with `writeAtomic`, each skill stamped with the running version; `USER_CLIENTS` lists each client's label, marker, skills directory and MCP config, and how it ranks a project copy against them; `mcpServer` builds each scope's `taiga` entry, JSON and Codex table, from one command line), copying from the running package (`src/`'s parent: the repository, or `node_modules/taigent` when installed); `mcpCheckTarget(scope, root)` → the command line setup wrote and the fix when it cannot start, or why there is nothing to start yet; `checkInstall(home, cwd)` → `InstallCheck` (`taigentVersion`, `outdatedSkills`, `duplicates`). `runSetup` in `src/cli.ts` runs the files, `setupLogin` (`interactiveLogin`, as `taigent login`, then `whoami`), `setupMcpCheck` (`checkMcp`) and `checkInstall`, then prints the report |
+| Skills | `src/skills.ts` | `compareSkills(root)`, `syncSkills(root)`: the Taigent skills (`taiga-*`, `prd-to-taiga`, `ask-taigent`), `.agents/skills/` → `.claude/skills/`; `compareSkillDirs(source, target, content?, names?)` (file by file, `same` included; the Taigent skills, or exactly `names`) and `copySkills(source, target, comparison, content?)` for any two directories, a copy holding what `content` makes of each source file (setup: `stampSkillVersion`; `skillVersion` reads it back) |
+| Setup | `src/setup.ts` | `setupUser(home, { dryRun })` and `setupProject(root, { dryRun })` → `SetupReport` (`files: [{ path, status, reason? }]`, `clients` for `setupUser`, `vendoredSkills` for `setupProject`), `SetupError` (exit 2): the offline file part of `setup` and `setup --project` (`FilePlan` plans every file before the first write and writes each with `writeAtomic`, each skill stamped with the running version; `setupProject` adds the engineering skills `skills-lock.json` pins from `mattpocock/skills`, keeping one without a taigent version, and their `THIRD_PARTY_NOTICES.md`; `USER_CLIENTS` lists each client's label, marker, skills directory and MCP config, and how it ranks a project copy against them; `mcpServer` builds each scope's `taiga` entry, JSON and Codex table, from one command line), copying from the running package (`src/`'s parent: the repository, or `node_modules/taigent` when installed); `mcpCheckTarget(scope, root)` → the command line setup wrote and the fix when it cannot start, or why there is nothing to start yet; `checkInstall(home, cwd)` → `InstallCheck` (`taigentVersion`, `outdatedSkills`, `duplicates`). `runSetup` in `src/cli.ts` runs the files, `setupLogin` (`interactiveLogin`, as `taigent login`, then `whoami`), `setupMcpCheck` (`checkMcp`) and `checkInstall`, then prints the report |
 | Tickets | `src/tickets.ts` | `dayRange(from, to)`, `parseNewWork(value)`, `readTickets(client, range, now, scope?, { endOfDay, sprints, newWork })` → `TicketsReport` (finishing days from each finished ticket's history through `metrics/history.ts` and `historyStatusName`; `newWork`: the plan with new work, its suggested due dates and re-plan), `formatTicketsText`: the read-only `tickets` command |
 | Projects | `src/projects.ts` | `readProjects(client, manifestsRoot)` → `ProjectsReport`, `readProjectDetail(client, slug, manifestsRoot)` → `ProjectDetailReport` (issue values, story and task statuses, members, points roles and scale, custom attribute names), `formatProjectsText`, `formatProjectDetailText`: the read-only `projects` command |
 | Report | `src/report.ts` | `readProjectReport(client, slug)` → `ProjectReport` (sprints, epics, `noEpic`, `outsideSprints`), `formatProjectReportText`: the read-only `report` command; the tables come from `readReportExtras` (sprint stats, epics and their stories, `TAIGA_CONCURRENCY` requests at a time) and the pure `reportTables(source)` → `ReportTables` / `formatReportTablesText`, which `metrics` reuses for `productOwner.report` |
@@ -2230,7 +2296,8 @@ skill checks all of it and names each fix.
 | Days | `src/days.ts` | calendar days in local time: `parseDay`, `localDay`, `localMinute`, `addDays`, `daysBetween`, `mondayOf`, shared by `tickets`, `notify`, the manifests and `metrics` |
 | Concurrency | `src/taiga/concurrency.ts` | `mapLimited(items, limit, read)` and `TAIGA_CONCURRENCY` (8): one read of Taiga per sprint, epic or item, a few at a time, none started after one fails (`report`, `metrics`) |
 | Sprints | `src/sprint.ts` | `readSprints`/`formatSprintListText` (`sprint list`), `planSprintCreate`/`executeSprintCreate` (`POST /milestones`, idempotent by name and days), `planSprintAdd`/`executeSprintAdd` (story `milestone` via `editStory`, OCC), `SprintError` (exit 2) |
-| Ticket edits | `src/ticket.ts` | `setTicketStatus` (Ready for test and Done need the story's Spent Time, written first from `spent`; Done needs `tested`), `commentTicket`, `setTicketDueDate` (the user's own story by ref, OCC), `parseRef`, `TicketError` (exit 2) |
+| Show | `src/show.ts` | `readTicketContext(client, slug, ref)` → `TicketContext` (resolves the ref with `resolveRef`; an epic or unknown ref is a `TicketError`, exit 2), `formatTicketContextText`: the read-only `show` command |
+| Ticket edits | `src/ticket.ts` | `setTicketStatus` (a ticket's or task's status: Ready for test and Done of a story, Ready for test and Closed of a task, need its Spent Time, written first from `spent`; Done and Closed need `tested`), `commentTicket` (the user's own story, else task, by ref, OCC), `setTicketDueDate` (the user's own story by ref, OCC), `parseRef`, `TicketError` (exit 2) |
 | Notify | `src/notify.ts` | `notifyRange`, `notifyMessage(kind, report)`, `resolveTelegram(env)` (token and chat, from the environment or the Telegram plugin's state directory), `sendTelegram`, `NotifyConfigError` (exit 2), `TelegramError` (exit 5) |
 
 Every plan/execute command has the same three steps: a reader (`read*Remote`, all I/O), a pure planner, an executor.

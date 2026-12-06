@@ -58,6 +58,7 @@ import {
 } from './sprint.ts';
 import { buildPreview, loadReview, recordReview, renderPreviewMarkdown, REVIEW_FILE, ReviewError, type ReviewAction } from './review.ts';
 import { formatSnapshotText, readSnapshot, summarizeSnapshot, writeSnapshot } from './snapshot.ts';
+import { formatTicketContextText, readTicketContext } from './show.ts';
 import { Secrets } from './secrets.ts';
 import { checkInstall, type InstallCheck, mcpCheckTarget, type SetupClient, SetupError, setupProject, type SetupReport, type SetupStatus, setupUser, USER_CLIENTS } from './setup.ts';
 import { compareSkills, SKILLS_SOURCE, SKILLS_TARGET, SkillsSourceMissingError, syncSkills } from './skills.ts';
@@ -77,8 +78,10 @@ Commands:
             than this taigent and skills or servers installed both for you and in the working directory, with the
             copy each client uses (never removes one)
   setup --project  Install Taigent into the repository at the working directory, from this taigent: the Taigent
-            skills, the taiga MCP server entries, the headless kit and the taigent devDependency from GitHub
-            (github:sondoquang/taigent); then log in, check and report like setup (no MCP check before npm install)
+            skills, the vendored engineering skills (grill-me, tdd, to-spec, …; your own copy of one, without a taigent
+            version, is kept) with their MIT notice, the taiga MCP server entries, the headless kit and the taigent
+            devDependency from GitHub (github:sondoquang/taigent); then log in, check and report like setup (no MCP
+            check before npm install)
   validate  Check manifests (and review.yaml) against the conventions, offline (all projects without --project)
   preview   Show the backlog as apply would write it, with its review (review.yaml), as one Markdown page; offline
   review approve|request-changes|comment|resolve <key> ...   Record the review of backlog item <key> in review.yaml,
@@ -124,10 +127,13 @@ Commands:
             that name and those days, an error when it has that name and other days)
   sprint add <ref>...  Put the user stories #<ref> of --project into sprint --name (requires --yes; unchanged when
             already in it)
-  status <ref> <status>   Move your ticket #<ref> of --project to that status, e.g. \`status 84 --spent 3 Ready for test\`
-            (writes at once); Ready for test and Done need the ticket's Spent Time (on Taiga already, or --spent)
-            and, once its due date has passed, --reason; Done also --tested
-  comment <ref> <text>    Add a comment to your ticket #<ref> of --project (writes at once)
+  show <ref>    The full context of the user story, task or issue #<ref> of --project, assigned to anyone: status,
+            assignees, due date, sprint, key, description, tasks or parent story, epics, custom attributes,
+            attachments and comments (read-only)
+  status <ref> <status>   Move your ticket or task #<ref> of --project to that status, e.g. \`status 84 --spent 3 Ready
+            for test\` (writes at once); Ready for test, Done (story) and Closed (task) need its Spent Time (on Taiga
+            already, or --spent) and, once its due date has passed, --reason; Done and Closed also --tested
+  comment <ref> <text>    Add a comment to your ticket or task #<ref> of --project (writes at once)
   due <ref> <YYYY-MM-DD> [comment]  Set the due date of your ticket #<ref> of --project, with an optional comment giving
             the reason, in one write, e.g. \`due 84 2026-11-24 trùng ngày với #85\` (writes at once; nothing when
             it already has that due date and no comment is given)
@@ -156,10 +162,12 @@ Options:
                     planned with your tickets: its suggested due date, the tickets due that day, and the re-plan of
                     the tickets it would push late
   --name <name>     sprint create, sprint add: the sprint's name
-  --spent <hours>   status: write the hours you spent into the ticket's Spent Time first (above 0, e.g. 3 or 1.5)
-  --tested          status: confirm the ticket was tested and passed (needed to move it to Done)
-  --reason <text>   status: why the ticket is late, saved with the move as its comment (needed to move a ticket whose
-                    due date has passed into Ready for test or Done)
+  --spent <hours>   status: write the hours you spent into the ticket's or task's Spent Time first (above 0, e.g. 3
+                    or 1.5)
+  --tested          status: confirm the ticket or task was tested and passed (needed to move a ticket to Done, a task
+                    to Closed)
+  --reason <text>   status: why the ticket or task is late, saved with the move as its comment (needed to move one
+                    whose due date has passed into Ready for test, Done or Closed)
   --ref <n>, --key <KEY>  adopt: the Taiga ref of the hand-made item and the key of the new backlog item; pull: --key
                     only, the backlog item to pull (default: every blocked item)
   --epic <KEY>, --story <KEY>  adopt: the manifest parent of a user story (an epic) or of a task (a story)
@@ -196,7 +204,7 @@ Exit codes: 0 ok/no changes, 1 internal error, 2 usage/config error (incl. chang
             changes, 4 manifest invalid (pull: Taiga's values do not fit the manifest), 5 Taiga/network error (setup:
             login or MCP check), 6 plan/apply has blocked items`;
 
-const COMMANDS = ['setup', 'validate', 'preview', 'review', 'trace', 'bootstrap', 'plan', 'apply', 'adopt', 'pull', 'upload', 'tickets', 'projects', 'report', 'snapshot', 'metrics', 'sprint', 'status', 'comment', 'due', 'notify', 'skills', 'login', 'logout', 'whoami', 'mcp'] as const;
+const COMMANDS = ['setup', 'validate', 'preview', 'review', 'trace', 'bootstrap', 'plan', 'apply', 'adopt', 'pull', 'upload', 'tickets', 'projects', 'report', 'snapshot', 'metrics', 'sprint', 'show', 'status', 'comment', 'due', 'notify', 'skills', 'login', 'logout', 'whoami', 'mcp'] as const;
 /** Commands that work without --project. */
 const PROJECTLESS: readonly Command[] = ['setup', 'validate', 'skills', 'tickets', 'projects', 'notify', 'login', 'logout', 'whoami', 'mcp'];
 
@@ -249,7 +257,7 @@ interface Options {
   sprintAction?: SprintAction;
   name?: string;
   refs?: number[];
-  /** `status`, `comment`, `due`: the ticket's ref; `adopt`: the hand-made item's ref (`--ref`). */
+  /** `show`: the item's ref; `status`, `comment`: the ticket's or task's ref; `due`: the ticket's ref; `adopt`: the hand-made item's ref (`--ref`). */
   ref?: number;
   /** `status`: the status name (its words joined by spaces); `comment`, `due`: the comment text. */
   text?: string;
@@ -390,13 +398,19 @@ function parseOptions(argv: string[]): Options | 'help' {
   let ref: number | undefined;
   let text: string | undefined;
   let dueDate: string | undefined;
+  if (command === 'show') {
+    const refArg = extra.shift();
+    ref = refArg === undefined ? undefined : parseRef(refArg);
+    if (ref === undefined) throw new UsageError(`show needs the ref of a user story, task or issue (e.g. 84 or #84)${refArg === undefined ? '' : `, got "${refArg}"`}`);
+  }
   if (command === 'status' || command === 'comment' || command === 'due') {
     // The rest of the words, so `status 84 In progress` needs no quotes (PowerShell 5.1 mangles them); for due, the
     // words after the day are the comment, unquoted.
     const [refArg, ...words] = extra.splice(0);
     const what = { status: '<status>', comment: '<text>', due: '<YYYY-MM-DD>' }[command];
+    const whose = command === 'due' ? "the ticket's ref" : 'the ref of your ticket or task';
     ref = refArg === undefined ? undefined : parseRef(refArg);
-    if (ref === undefined) throw new UsageError(`${command} needs the ticket's ref (e.g. 84 or #84), then ${what}${refArg === undefined ? '' : `, got "${refArg}"`}`);
+    if (ref === undefined) throw new UsageError(`${command} needs ${whose} (e.g. 84 or #84), then ${what}${refArg === undefined ? '' : `, got "${refArg}"`}`);
     if (command === 'due') {
       const dayArg = words.shift();
       if (dayArg === undefined || !parseDay(dayArg)) throw new UsageError(`due needs the new due date as YYYY-MM-DD after the ref${dayArg === undefined ? '' : `, got "${dayArg}"`}`);
@@ -887,13 +901,17 @@ function formatSetupClient(client: SetupClient): string {
   return client.status === 'configured' ? `${label}: skills in ${client.skills}, MCP server in ${client.mcp}` : `${label}: skipped (${client.reason})`;
 }
 
-/** The text of setup's files: the clients (`taigent setup`), each changed file, then the counts (`dryRun`: of what it would do). */
+/** Whether setup changes (or, in a dry run, would change) a file: `unchanged` and `kept` files are left as they are. */
+const setupChanges = (report: SetupReport) => report.files.some(({ status }) => status !== 'unchanged' && status !== 'kept');
+
+/** The text of setup's files: the clients (`taigent setup`), each changed or kept file, then the counts (`dryRun`: of what it would do). */
 function formatSetupFiles(report: SetupReport, dryRun: boolean): string[] {
   const count = (status: SetupStatus) => report.files.filter((file) => file.status === status).length;
-  const changes = report.files.some(({ status }) => status !== 'unchanged');
-  const counts = `${count('created')} created, ${count('updated')} updated, ${count('removed')} removed, ${count('unchanged')} unchanged`;
+  const changes = setupChanges(report);
+  const kept = count('kept');
+  const counts = `${count('created')} created, ${count('updated')} updated, ${count('removed')} removed, ${count('unchanged')} unchanged${kept > 0 ? `, ${kept} kept` : ''}`;
   const lines = (report.clients ?? []).map(formatSetupClient);
-  lines.push(...report.files.filter(({ status }) => status !== 'unchanged').map(({ path, status }) => `${path}: ${status}`));
+  lines.push(...report.files.filter(({ status }) => status !== 'unchanged').map(({ path, status, reason }) => `${path}: ${status}${reason ? ` (${reason})` : ''}`));
   if (report.clients && report.files.length === 0) lines.push(`No client found (${USER_CLIENTS.map(({ label }) => label).join(', ')}): install one, then run taigent setup again.`);
   if (dryRun) lines.push(changes ? `Dry run, nothing written, no login or check. Files that would change: ${counts}.` : `Taigent is up to date (${counts}). Dry run: no login or check.`);
   else if (report.files.length > 0) lines.push(`Taigent installed: ${counts}.`);
@@ -1021,7 +1039,7 @@ async function runSetup(run: Run): Promise<number> {
     const reason = 'dry run: no login and no check';
     const login = { source: await loginSource(env), status: 'skipped', reason };
     emit(run, { ...report, login, mcp: { status: 'skipped', reason }, ...installed }, () => `${[...lines, ...formatInstallCheck(installed)].join('\n')}\n`);
-    return report.files.some(({ status }) => status !== 'unchanged') ? ExitCode.Changes : ExitCode.Ok;
+    return setupChanges(report) ? ExitCode.Changes : ExitCode.Ok;
   }
   // Text goes out step by step: the login flow prompts after the file report.
   const say = (text: string[]) => !options.json && print(run, `${text.join('\n')}\n`);
@@ -1035,6 +1053,8 @@ async function runSetup(run: Run): Promise<number> {
   const logIn = login.status === 'skipped' ? ['taigent login in your own terminal', 'taigent setup again'] : [];
   const next = [...(user ? [] : ['npm install']), ...logIn, 'restart your agents: they load skills and MCP servers when they start'];
   if (code === ExitCode.Ok) say([`Next: ${next.join(', then ')}.`]);
+  // The vendored engineering skills read the repository's issue tracker and domain docs from what this skill writes.
+  if (report.vendoredSkills?.length) say(['Engineering skills: once in this repository, after restarting your agent, run /setup-matt-pocock-skills (Codex: $setup-matt-pocock-skills) to choose its issue tracker and domain docs.']);
   if (options.json) print(run, `${JSON.stringify({ ...report, login, mcp, ...installed }, null, 2)}\n`);
   if (login.status === 'failed') printError(run.secrets, `taigent: setup: the login check failed: ${login.error}\n`);
   if (mcp.status === 'failed') printError(run.secrets, `taigent: setup: the MCP check failed: ${mcp.error}\n`);
@@ -1277,7 +1297,15 @@ async function runSprint(run: Run): Promise<number> {
   return ExitCode.Ok;
 }
 
-/** `status`: move one of the user's tickets to a status, at once (the request is the confirmation). */
+/** `show`: the full context of one user story, task or issue of the project, assigned to anyone. Read-only. */
+async function runShow(run: Run): Promise<number> {
+  const { options } = run;
+  const context = await readTicketContext(await connectTaiga(run), options.project!, options.ref!);
+  emit(run, context, () => formatTicketContextText(context));
+  return ExitCode.Ok;
+}
+
+/** `status`: move one of the user's tickets or tasks to a status, at once (the request is the confirmation). */
 async function runStatus(run: Run): Promise<number> {
   const { options } = run;
   // Before Taiga, so an invalid TAIGENT_NOW fails fast.
@@ -1292,7 +1320,7 @@ async function runStatus(run: Run): Promise<number> {
   return ExitCode.Ok;
 }
 
-/** `comment`: add a comment to one of the user's tickets, at once. */
+/** `comment`: add a comment to one of the user's tickets or tasks, at once. */
 async function runComment(run: Run): Promise<number> {
   const { options } = run;
   const added = await commentTicket(await connectTaiga(run), options.project!, options.ref!, options.text!);
@@ -1474,6 +1502,8 @@ function dispatch(run: Run): Promise<number> {
       return runMetrics(run);
     case 'sprint':
       return runSprint(run);
+    case 'show':
+      return runShow(run);
     case 'status':
       return runStatus(run);
     case 'comment':

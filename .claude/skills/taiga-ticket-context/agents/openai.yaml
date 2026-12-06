@@ -1,0 +1,5 @@
+interface:
+  display_name: "Taiga Ticket Context"
+  short_description: "Bring a Taiga story, task or issue into the session, then work on it your way"
+policy:
+  allow_implicit_invocation: true

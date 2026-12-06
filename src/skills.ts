@@ -1,8 +1,9 @@
 // Skills: the Taigent skills (every `taiga-*` skill plus `ask-taigent` and `prd-to-taiga`) have one source,
 // `.agents/skills/` (read by Codex). `.claude/skills/` holds byte-identical copies for Claude Code. `taigent setup` and
 // `setup --project` copy them from the running package, each `SKILL.md` stamped with that taigent's version
-// (`metadata.taigent-version`, `stampSkillVersion`); the sources and their repository copies carry none. Only Taigent
-// skill directories are compared or written; other skills (e.g. the vendored mattpocock ones) are never touched.
+// (`metadata.taigent-version`, `stampSkillVersion`); the sources and their repository copies carry none. `skills sync`
+// and `skills check` compare or write only Taigent skill directories; other skills (e.g. the vendored mattpocock ones,
+// which only `setup --project` installs, naming them) are never touched.
 
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -33,7 +34,7 @@ export interface SkillDifference {
   status: 'missing' | 'changed' | 'extra';
 }
 
-/** One file of a Taigent skill, compared; `same`: identical in both directories. */
+/** One file of a compared skill; `same`: identical in both directories. */
 export interface SkillFile {
   skill: string;
   /** Path inside the skill directory, `/`-separated. */
@@ -42,9 +43,9 @@ export interface SkillFile {
 }
 
 export interface SkillDirsComparison {
-  /** Taigent skills of the source directory, sorted. */
+  /** The compared skills of the source directory (by default its Taigent skills), sorted. */
   skills: string[];
-  /** Every file of every Taigent skill of either directory. */
+  /** Every file of every compared skill, in either directory. */
   files: SkillFile[];
 }
 
@@ -113,20 +114,21 @@ async function compareSkill(skill: string, sourceDir: string, targetDir: string,
 }
 
 /**
- * Compares every Taigent skill of `sourceDir` with its copy in `targetDir`, file by file (either may be absent); the
- * copy of a source file should hold what `content` makes of it (the source bytes by default).
+ * Compares the skills of `sourceDir` with their copies in `targetDir`, file by file (either may be absent); the copy of
+ * a source file should hold what `content` makes of it (the source bytes by default). The skills are every Taigent skill
+ * of either directory, or exactly `names` (each a skill of `sourceDir`) when given.
  */
-export async function compareSkillDirs(sourceDir: string, targetDir: string, content: SkillContent = verbatim): Promise<SkillDirsComparison> {
-  const [skills, targetSkills] = await Promise.all([listSkills(sourceDir), listSkills(targetDir)]);
-  const names = [...new Set([...skills, ...targetSkills])].sort();
-  const files = (await Promise.all(names.map((skill) => compareSkill(skill, sourceDir, targetDir, content)))).flat();
+export async function compareSkillDirs(sourceDir: string, targetDir: string, content: SkillContent = verbatim, names?: readonly string[]): Promise<SkillDirsComparison> {
+  const skills = names ? [...names].sort() : await listSkills(sourceDir);
+  const compared = names ? skills : [...new Set([...skills, ...(await listSkills(targetDir))])].sort();
+  const files = (await Promise.all(compared.map((skill) => compareSkill(skill, sourceDir, targetDir, content)))).flat();
   return { skills, files };
 }
 
 /**
- * Makes every Taigent skill of `targetDir` what `content` makes of `sourceDir` (identical by default), from their
- * comparison: skills with a difference are replaced, skills gone from the source are removed. Other skills are never
- * touched.
+ * Makes every skill of `comparison` in `targetDir` what `content` makes of `sourceDir` (identical by default): skills
+ * with a difference are replaced, Taigent skills gone from the source are removed. Skills the comparison does not
+ * cover are never touched.
  */
 export async function copySkills(sourceDir: string, targetDir: string, comparison: SkillDirsComparison, content: SkillContent = verbatim): Promise<Omit<SkillsSyncReport, 'skills'>> {
   const outOfSync = [...new Set(comparison.files.filter(({ status }) => status !== 'same').map(({ skill }) => skill))];
