@@ -95,7 +95,7 @@ Commands:
             values); reads Taiga, writes local files only
   upload    Upsert the wiki pages and attachments declared in docs.yaml (requires --yes)
   tickets   List the tickets of --from to --to: in a kanban project your stories due in those days (plus those due
-            before and not finished, or finished in them, when the days hold today), in a scrum project your stories
+            before and not finished, when the days hold today), in a scrum project your stories
             in its sprints of those days; by progress group, with finishing day and due status, the plan of the
             remaining work of every planned ticket by working day, warnings and the re-plan of tickets at risk, and
             the sprints of those days you take part in

@@ -62,8 +62,9 @@ export interface Ticket {
   /** Null only for a finished ticket with a due date but no known finishing day: it cannot be compared. */
   dueStatus: DueStatus | null;
   /**
-   * The **Late reason** of a Late ticket: the comment saved with its finishing move, else the first comment its mover
-   * added within REASON_WINDOW_MS after it; null when there is none, or the ticket is not Late.
+   * The **Late reason** of a Late ticket (`lateReasonOf`): the latest comment saved with its finishing move or a later
+   * move into Ready for test or Done, or added by that move's user within REASON_WINDOW_MS after it; null when there is
+   * none, or the ticket is not Late.
    */
   lateReason: string | null;
   /** Hours: `spentTime` when known (0 included), else `estimate`, else null. */
@@ -123,8 +124,8 @@ export interface TicketsReport {
   /**
    * The Period's tickets: in a project with a sprint chosen, the stories of that sprint; else in a Scrum project, the
    * stories of its sprints overlapping the period; else those due in the period, plus the Carried-over tickets when the
-   * period holds today (due before it, not finished or finished in it). By progress group in workflow order; not
-   * finished ones by due date (none last), finished ones by `finishedAt` (none last); then by ref.
+   * period holds today (due before it and not finished). By progress group in workflow order; not finished ones by due
+   * date (none last), finished ones by `finishedAt` (none last); then by ref.
    */
   tickets: Ticket[];
   /**
@@ -383,28 +384,26 @@ type SprintDays = Pick<TaigaMilestone, 'start' | 'finish'>;
 /**
  * Whether a Done story may be a Period's ticket, or one finished in `range` without a due date, before its history
  * tells its finishing day: in a project going by `sprints`, one of those sprints; else one due in the range, or one
- * without a due date or (when the range `carries` the Carried-over tickets) due before it, saved since the range's
- * start as one finishing in it must be (its closing instant may be older than its last move to Done,
- * TaigaAssignedStory.closedAt).
+ * without a due date saved since the range's start, as one finishing in it must be (its closing instant may be older
+ * than its last move to Done, TaigaAssignedStory.closedAt).
  */
-function mayBelong(story: TaigaAssignedStory, range: DayRange, sprints: Map<number, SprintDays> | null, carries: boolean): boolean {
+function mayBelong(story: TaigaAssignedStory, range: DayRange, sprints: Map<number, SprintDays> | null): boolean {
   if (sprints !== null) return story.milestone !== null && sprints.has(story.milestone);
-  if (story.dueDate !== null && story.dueDate >= range.from) return story.dueDate <= range.to;
-  if (story.dueDate !== null && !carries) return false;
+  if (story.dueDate !== null) return story.dueDate >= range.from && story.dueDate <= range.to;
   const since = (instant: string | null) => instant !== null && new Date(instant) >= range.start;
   return since(story.closedAt) || since(story.modifiedAt);
 }
 
 /**
  * Whether a story is a Period's ticket of `range`: in a project going by `sprints`, one of those sprints, whatever its
- * due date; else one due in the range, or a Carried-over ticket (due before it, not finished or finished in it) when
- * the range `carries` them.
+ * due date; else one due in the range, or a Carried-over ticket (due before it and not finished) when the range
+ * `carries` them. A ticket due before the range and finished belongs to the period of its due date only.
  */
-function isPeriodTicket(story: TaigaAssignedStory, isFinished: boolean, finishedAt: string | null, range: DayRange, sprints: Map<number, SprintDays> | null, carries: boolean): boolean {
+function isPeriodTicket(story: TaigaAssignedStory, isFinished: boolean, range: DayRange, sprints: Map<number, SprintDays> | null, carries: boolean): boolean {
   if (sprints !== null) return story.milestone !== null && sprints.has(story.milestone);
   if (story.dueDate === null) return false;
   if (story.dueDate >= range.from) return story.dueDate <= range.to;
-  return carries && (!isFinished || inRange(finishedAt, range));
+  return carries && !isFinished;
 }
 
 /** How long after a move a comment by the one who made it still gives its reason: one written right after dragging the card on the board. */
@@ -416,6 +415,20 @@ function reasonOf(move: TaigaHistoryEntry, history: TaigaHistoryEntry[]): string
   const at = Date.parse(move.at);
   const later = history.find((entry) => entry !== move && entry.comment !== null && entry.user === move.user && Date.parse(entry.at) >= at && Date.parse(entry.at) - at <= REASON_WINDOW_MS);
   return later?.comment ?? null;
+}
+
+/**
+ * The **Late reason** of a finished ticket: the latest reason (`reasonOf`) given with its finishing move or with a
+ * later move into Ready for test or Done (such as Ready for test → Done, or a Done → Ready for test → Done round), so
+ * the reason written last wins; null when none has one. `intoFinished` tells a move into Ready for test or Done.
+ */
+function lateReasonOf(finishingMove: TaigaHistoryEntry, history: TaigaHistoryEntry[], intoFinished: (entry: TaigaHistoryEntry) => boolean): string | null {
+  const moves = history.slice(history.indexOf(finishingMove) + 1).filter(intoFinished);
+  for (const move of [finishingMove, ...moves].reverse()) {
+    const reason = reasonOf(move, history);
+    if (reason !== null) return reason;
+  }
+  return null;
 }
 
 /** Due status by calendar day: a finished ticket's finishing day, or a ticket not finished `today`, against its due date. */
@@ -966,7 +979,7 @@ export async function readTickets(
   // A planned ticket is kept wherever it belongs; a Done story only when it may be kept.
   const candidates = assigned.filter(({ story, progress }) => {
     const projectRange = rangeOf(story.project.id);
-    return progress !== 'Done' || mayBelong(story, projectRange, sprintsOf.get(story.project.id)!, holdsToday(projectRange));
+    return progress !== 'Done' || mayBelong(story, projectRange, sprintsOf.get(story.project.id)!);
   });
   const statuses = new Map<number, Map<number, TaigaStatus>>();
   const histories = new Map<number, TaigaHistoryEntry[]>();
@@ -983,7 +996,7 @@ export async function readTickets(
     const sprintDays = sprintsOf.get(story.project.id)!;
     let doneAt: string | null = null;
     let finishedAt: string | null = null;
-    let finishingMove: TaigaHistoryEntry | undefined;
+    let lateReason: string | null = null;
     if (isFinished) {
       const history = histories.get(story.id) ?? [];
       const projectStatuses = statuses.get(story.project.id)!;
@@ -992,17 +1005,19 @@ export async function readTickets(
       // finishing move, else when it moved to Done (a Ready for test ticket without one has no finishing day).
       const doneMove = progress === 'Done' ? history.findLast(({ status }) => status !== null && name(status.to) === 'Done' && name(status.from) !== 'Done') : undefined;
       doneAt = progress === 'Done' ? (doneMove?.at ?? story.closedAt) : null;
+      const intoFinished = ({ status }: TaigaHistoryEntry) => status !== null && FINISHED[name(status.to) ?? ''] === true;
       // Into Ready for test or Done from a status that is neither (none counts as neither).
-      finishingMove = history.findLast(({ status }) => status !== null && FINISHED[name(status.to) ?? ''] === true && FINISHED[name(status.from) ?? ''] !== true) ?? doneMove;
+      const finishingMove = history.findLast((entry) => intoFinished(entry) && FINISHED[name(entry.status!.from) ?? ''] !== true) ?? doneMove;
       finishedAt = finishingMove?.at ?? doneAt;
+      lateReason = finishingMove === undefined ? null : lateReasonOf(finishingMove, history, intoFinished);
     }
-    const inPeriod = isPeriodTicket(story, isFinished, finishedAt, projectRange, sprintDays, holdsToday(projectRange));
+    const inPeriod = isPeriodTicket(story, isFinished, projectRange, sprintDays, holdsToday(projectRange));
     const finishedInRange = inRange(finishedAt, projectRange);
     // Outside the period a Done story is kept only when it finished in the range without a due date, going by due dates.
     if (!inPeriod && progress === 'Done' && !(sprintDays === null && story.dueDate === null && finishedInRange)) return [];
     const days = story.milestone === null ? undefined : sprintDays?.get(story.milestone);
     const dueOutsideSprint = inPeriod && days !== undefined && story.dueDate !== null && (story.dueDate < days.start || story.dueDate > days.finish);
-    return [{ ...candidate, doneAt, finishedAt, finishingMove, inPeriod, finishedInRange, dueOutsideSprint }];
+    return [{ ...candidate, doneAt, finishedAt, lateReason, inPeriod, finishedInRange, dueOutsideSprint }];
   });
   const hourAttributesOf = async (projectId: number, type: 'story' | 'task'): Promise<HourAttributes> => {
     const attributes = (await detailOf(projectId))?.customAttributes[type];
@@ -1029,7 +1044,7 @@ export async function readTickets(
   const outsidePeriod: Ticket[] = [];
   const finishedInRange = new Set<Ticket>();
   const dueOutsideSprint = new Set<Ticket>();
-  for (const { story, progress, isFinished, doneAt, finishedAt, finishingMove, inPeriod, ...flags } of stories) {
+  for (const { story, progress, isFinished, doneAt, finishedAt, lateReason, inPeriod, ...flags } of stories) {
     const own = await readHours(client, 'story', story.id, hourAttributesOf(story.project.id, 'story'));
     // Its tasks count only for what the story itself lacks: Spent Time, or any estimate.
     const tasks = own.spentTime === null || (story.totalPoints === null && own.estimate === null) ? await storyTaskHours(story) : [];
@@ -1049,7 +1064,7 @@ export async function readTickets(
       closedAt: doneAt,
       finishedAt,
       dueStatus,
-      lateReason: dueStatus === 'Late' && finishingMove !== undefined ? reasonOf(finishingMove, histories.get(story.id)!) : null,
+      lateReason: dueStatus === 'Late' ? lateReason : null,
       effort: work.effort,
       effortSource: work.effortSource,
       points: story.totalPoints,

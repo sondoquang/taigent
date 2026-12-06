@@ -116,8 +116,8 @@ function addStory(fake: FakeTaiga, project: number, subject: string, { assigned 
 
 /**
  * Stories of the fake user (and of someone else) in two projects, in every status, plus a task that is not a ticket:
- * the Period's tickets of 2026-11-16..22 (due in it, or carried over from before it), the planned tickets and the
- * tickets finished without a due date outside it, and stories that are neither.
+ * the Period's tickets of 2026-11-16..22 (due in it, or carried over from before it and not finished), the planned
+ * tickets and the tickets finished without a due date outside it, and stories that are neither.
  */
 function seed(fake: FakeTaiga) {
   const me = fake.user.id;
@@ -134,7 +134,6 @@ function seed(fake: FakeTaiga) {
     readyForTestOnTime: story(alpha.id, 'waiting for QA', { status_name: 'Ready for test', due_date: '2026-11-18', total_points: 1 }),
     doneBeforePeriod: story(alpha.id, 'done the day before, due in the period', { finish_date: '2026-11-15T16:59:59Z', due_date: '2026-11-18' }),
     doneFirstMinute: story(alpha.id, 'first minute', { finish_date: '2026-11-15T17:00:00Z', due_date: '2026-11-16' }),
-    carriedDone: story(beta.id, 'carried over, done', { finish_date: '2026-11-17T03:00:00Z', due_date: '2026-11-12', total_points: 4 }),
     doneLate: story(beta.id, 'done late', { finish_date: '2026-11-18T10:00:00Z', due_date: '2026-11-17', total_points: 8 }),
   };
   fake.addStatusChange(tickets.readyForTestOnTime, { at: '2026-11-18T05:00:00Z', from: 'In progress', to: 'Ready for test' });
@@ -150,6 +149,8 @@ function seed(fake: FakeTaiga) {
     doneBeforeDueBefore: story(alpha.id, 'due and done before the period', { finish_date: '2026-11-14T03:00:00Z', due_date: '2026-11-12' }),
     doneDayAfter: story(beta.id, 'done the day after', { finish_date: '2026-11-22T17:00:00Z' }),
     doneWithoutClosingDay: story(beta.id, 'done, no closing day', { is_closed: true, due_date: '2026-11-12' }),
+    // Due before the period, finished in it: a ticket of the week it was due, not carried over.
+    doneLateInWeek: story(beta.id, 'due before, done in the period', { finish_date: '2026-11-17T03:00:00Z', due_date: '2026-11-12', total_points: 4 }),
     someoneElses: story(alpha.id, 'not mine', { status_name: 'In progress', assigned: [other], due_date: '2026-11-19' }),
   };
   Object.assign(fake.addTask({ project: beta.id, subject: 'task' }), { assigned_to: me, is_closed: false });
@@ -181,7 +182,6 @@ test("tickets lists the Period's tickets: those due in the period and those carr
       { id: tickets.readyForTestOnTime.id, project: 'alpha', progress: 'Ready for test', isFinished: true, dueDate: '2026-11-18', finishedAt: '2026-11-18T05:00:00Z', dueStatus: 'On time' },
       { id: tickets.doneBeforePeriod.id, project: 'alpha', progress: 'Done', isFinished: true, dueDate: '2026-11-18', finishedAt: '2026-11-15T16:59:59Z', dueStatus: 'On time' },
       { id: tickets.doneFirstMinute.id, project: 'alpha', progress: 'Done', isFinished: true, dueDate: '2026-11-16', finishedAt: '2026-11-15T17:00:00Z', dueStatus: 'On time' },
-      { id: tickets.carriedDone.id, project: 'beta', progress: 'Done', isFinished: true, dueDate: '2026-11-12', finishedAt: '2026-11-17T03:00:00Z', dueStatus: 'Late' },
       { id: tickets.doneLate.id, project: 'beta', progress: 'Done', isFinished: true, dueDate: '2026-11-17', finishedAt: '2026-11-18T10:00:00Z', dueStatus: 'Late' },
     ],
   );
@@ -272,7 +272,7 @@ test('tickets takes the finishing day from the story history: the last move into
   );
 });
 
-test('tickets gives a Late ticket its Late reason: the comment of its finishing move, or one its mover wrote within 10 minutes after; the others are warned', async (t) => {
+test('tickets gives a Late ticket its Late reason: the latest comment given with its finishing move or a later move into Ready for test or Done, or one its mover wrote within 10 minutes after; the others are warned', async (t) => {
   const h = await startHarness(t);
   const me = h.fake.user.id;
   const other = h.fake.addUser({ username: 'other' }).id;
@@ -298,6 +298,13 @@ test('tickets gives a Late ticket its Late reason: the comment of its finishing 
   const doneLater = addStory(h.fake, alpha.id, 'done after a late finish', { finish_date: '2026-11-19T02:30:00Z', due_date: '2026-11-17' });
   h.fake.addStatusChange(doneLater, { at: '2026-11-18T03:00:00Z', from: 'In progress', to: 'Ready for test', comment: 'Chờ dữ liệu mẫu' });
   h.fake.addStatusChange(doneLater, { at: '2026-11-19T02:30:00Z', from: 'Ready for test', to: 'Done' });
+  // Finished with a reason, closed, then moved Done → Ready for test → Done with a newer reason: the newer one wins.
+  const reasonAgain = addStory(h.fake, alpha.id, 'reason given again', { finish_date: '2026-11-19T02:01:00Z', due_date: '2026-11-17' });
+  h.fake.addStatusChange(reasonAgain, { at: '2026-11-18T03:00:00Z', from: 'Ready', to: 'Ready for test' });
+  h.fake.addHistory(reasonAgain, { at: '2026-11-18T03:00:30Z', comment: 'Đã làm xong.' });
+  h.fake.addStatusChange(reasonAgain, { at: '2026-11-18T03:01:00Z', from: 'Ready for test', to: 'Done' });
+  h.fake.addStatusChange(reasonAgain, { at: '2026-11-19T02:00:00Z', from: 'Done', to: 'Ready for test', comment: 'Làm xong từ trước, chỉ kéo task clear board' });
+  h.fake.addStatusChange(reasonAgain, { at: '2026-11-19T02:01:00Z', from: 'Ready for test', to: 'Done', comment: 'Làm xong từ trước, chỉ kéo task clear board' });
   const onTime = addStory(h.fake, alpha.id, 'on time, no comment', { status_name: 'Ready for test', due_date: '2026-11-18' });
   h.fake.addStatusChange(onTime, { at: '2026-11-18T03:00:00Z', from: 'In progress', to: 'Ready for test' });
 
@@ -313,6 +320,7 @@ test('tickets gives a Late ticket its Late reason: the comment of its finishing 
     'commented by someone else': ['Late', null],
     'finished again without a reason': ['Late', null],
     'done after a late finish': ['Late', 'Chờ dữ liệu mẫu'],
+    'reason given again': ['Late', 'Làm xong từ trước, chỉ kéo task clear board'],
     'on time, no comment': ['On time', null],
   });
   assert.deepEqual(report.warnings.lateWithoutReason, [commentedTooLate, commentedByOther, finishedAgain].map((story) => id(story)));
@@ -323,11 +331,11 @@ test('tickets gives a Late ticket its Late reason: the comment of its finishing 
   assert.ok(text.stdout.includes(`  Late without reason: ${[commentedTooLate, commentedByOther, finishedAgain].map((story) => `alpha#${story.ref}`).join(', ')}\n`), text.stdout);
 });
 
-test('tickets takes a Done story moving to Done from its history: one that Taiga kept closed since an earlier period is a ticket of the period it moved again', async (t) => {
+test('tickets takes a Done story moving to Done from its history: one Taiga kept closed since its due week, reopened and closed again later, stays a ticket of its due week', async (t) => {
   const h = await startHarness(t);
   const alpha = h.fake.addProject({ slug: 'alpha', name: 'Alpha', members: [h.fake.user.id] });
   const story = (subject: string, fields: StoryFields) => addStory(h.fake, alpha.id, subject, fields);
-  // Done in July, reopened, finished and closed again in the period: Taiga kept its July closing instant.
+  // Done in July, reopened, finished and closed again in the week of 2026-11-16: Taiga kept its July closing instant.
   const reopened = ['first', 'second', 'third'].map((subject, i) => {
     const created = story(`reopened ${subject}`, { finish_date: '2026-07-10T10:52:00Z', due_date: '2026-07-09', total_points: 1 });
     h.fake.addStatusChange(created, { at: '2026-07-10T10:52:00Z', from: 'Ready for test', to: 'Done' });
@@ -354,20 +362,32 @@ test('tickets takes a Done story moving to Done from its history: one that Taiga
   const report = result.json<TicketsJson>();
   assert.deepEqual(
     report.tickets.map(({ id, progress, closedAt, finishedAt, dueStatus }) => ({ id, progress, closedAt, finishedAt, dueStatus })),
+    [{ id: closedAfter.id, progress: 'Done', closedAt: '2026-11-24T02:00:00Z', finishedAt: '2026-11-20T02:00:00Z', dueStatus: 'On time' }],
+    'due in July and finished again in the week: not carried over into the week',
+  );
+  assert.deepEqual(report.outsidePeriod, []);
+  assert.deepEqual(report.days.find(({ date }) => date === '2026-11-18'), { date: '2026-11-18', finished: 0, effort: 0 });
+  assert.deepEqual(report.notes.bulkCloses, []);
+  const historyReads = h.fake.requests.filter((r) => r.path.startsWith('/history/userstory/')).map((r) => Number(r.path.split('/').at(-1)));
+  assert.ok(historyReads.includes(editedOnly.id), 'a Done story without a due date saved in the period has its history read');
+  assert.ok(!historyReads.includes(untouched.id), 'a Done story closed and saved before the period has no history read');
+  assert.ok(!reopened.some((story) => historyReads.includes(story.id)), 'a Done story due before the period has no history read');
+
+  // Its due week holds it, with its move to Done from its history rather than Taiga's July closing instant.
+  const july = await h.taigent(['tickets', '--from', '2026-07-06', '--to', '2026-07-12', '--json'], { env: ENV });
+  assert.equal(july.code, 0, july.stderr);
+  const julyReport = july.json<TicketsJson>();
+  assert.deepEqual(
+    julyReport.tickets.map(({ id, progress, closedAt, finishedAt, dueStatus }) => ({ id, progress, closedAt, finishedAt, dueStatus })),
     [
       { id: reopened[0]!.id, progress: 'Done', closedAt: '2026-11-18T08:11:10Z', finishedAt: '2026-11-18T08:10:00Z', dueStatus: 'Late' },
       { id: reopened[1]!.id, progress: 'Done', closedAt: '2026-11-18T08:11:20Z', finishedAt: '2026-11-18T08:10:01Z', dueStatus: 'Late' },
       { id: reopened[2]!.id, progress: 'Done', closedAt: '2026-11-18T08:11:30Z', finishedAt: '2026-11-18T08:10:02Z', dueStatus: 'Late' },
-      { id: closedAfter.id, progress: 'Done', closedAt: '2026-11-24T02:00:00Z', finishedAt: '2026-11-20T02:00:00Z', dueStatus: 'On time' },
     ],
   );
-  assert.deepEqual(report.days.find(({ date }) => date === '2026-11-18'), { date: '2026-11-18', finished: 3, effort: 3 });
-  assert.deepEqual(report.notes.bulkCloses, [
+  assert.deepEqual(julyReport.notes.bulkCloses, [
     { count: 3, first: '2026-11-18T08:11:10Z', last: '2026-11-18T08:11:30Z', tickets: reopened.map((story) => id(story)) },
   ]);
-  const historyReads = h.fake.requests.filter((r) => r.path.startsWith('/history/userstory/')).map((r) => Number(r.path.split('/').at(-1)));
-  assert.ok(historyReads.includes(editedOnly.id), 'a Done story saved in the period has its history read');
-  assert.ok(!historyReads.includes(untouched.id), 'a Done story closed and saved before the period has no history read');
 });
 
 test('tickets totals the period: tickets finished per finishing day, the summary by progress group and due status, and the text report', async (t) => {
@@ -380,7 +400,7 @@ test('tickets totals the period: tickets finished per finishing day, the summary
   const report = result.json<TicketsJson>();
   assert.deepEqual(report.days, [
     { date: '2026-11-16', finished: 1, effort: 0 },
-    { date: '2026-11-17', finished: 1, effort: 4 },
+    { date: '2026-11-17', finished: 0, effort: 0 },
     { date: '2026-11-18', finished: 2, effort: 9 },
     { date: '2026-11-19', finished: 0, effort: 0 },
     { date: '2026-11-20', finished: 0, effort: 0 },
@@ -388,14 +408,14 @@ test('tickets totals the period: tickets finished per finishing day, the summary
     { date: '2026-11-22', finished: 0, effort: 0 },
   ]);
   assert.deepEqual(report.summary, {
-    tickets: 9,
-    byProgress: { Ready: 3, 'In progress': 1, 'Ready for test': 1, Done: 4 },
-    finished: { total: 5, byDueStatus: { 'On time': 3, Late: 2, 'No due date': 0 }, withoutFinishingDay: 0 },
+    tickets: 8,
+    byProgress: { Ready: 3, 'In progress': 1, 'Ready for test': 1, Done: 3 },
+    finished: { total: 4, byDueStatus: { 'On time': 3, Late: 1, 'No due date': 0 }, withoutFinishingDay: 0 },
     notFinished: { total: 4, byDueStatus: { Overdue: 2, 'Due today': 1, 'On track': 1, 'No due date': 0 } },
-    effort: { hours: 24, spent: { hours: 0, tickets: 0 }, points: { hours: 24, tickets: 7 }, estimate: { hours: 0, tickets: 0 } },
+    effort: { hours: 20, spent: { hours: 0, tickets: 0 }, points: { hours: 20, tickets: 6 }, estimate: { hours: 0, tickets: 0 } },
     projects: [
       { slug: 'alpha', name: 'Alpha', tickets: 5, method: 'kanban' },
-      { slug: 'beta', name: 'Beta', tickets: 4, method: 'kanban' },
+      { slug: 'beta', name: 'Beta', tickets: 3, method: 'kanban' },
     ],
   });
   assert.deepEqual(
@@ -407,13 +427,13 @@ test('tickets totals the period: tickets finished per finishing day, the summary
   assert.equal(text.code, 0, text.stderr);
   const lines = text.stdout.trimEnd().split('\n');
   assert.deepEqual(lines.slice(0, 4), [
-    'Tickets 2026-11-16 to 2026-11-22, assigned to taigent-bot, today 2026-11-19: 9, effort 24h (Spent Time 0 tickets, points 7 tickets, Estimate 0 tickets)',
-    'Progress: Ready 3, In progress 1, Ready for test 1, Done 4',
+    'Tickets 2026-11-16 to 2026-11-22, assigned to taigent-bot, today 2026-11-19: 8, effort 20h (Spent Time 0 tickets, points 6 tickets, Estimate 0 tickets)',
+    'Progress: Ready 3, In progress 1, Ready for test 1, Done 3',
     'Not finished 4: Overdue 2, Due today 1, On track 1, No due date 0',
-    'Finished 5: On time 3, Late 2, No due date 0',
+    'Finished 4: On time 3, Late 1, No due date 0',
   ]);
   assert.ok(lines.includes('alpha (Alpha, kanban): 5'), text.stdout);
-  assert.ok(lines.includes('beta (Beta, kanban): 4'), text.stdout);
+  assert.ok(lines.includes('beta (Beta, kanban): 3'), text.stdout);
   assert.ok(
     lines.includes(
       `  #${tickets.inProgressDueToday.ref}  In progress  Due today  due 2026-11-19  not finished  3h (estimated from points)  remaining 3h, start by 2026-11-19, planned finish 2026-11-19  due today`,
@@ -448,14 +468,14 @@ test('tickets --project keeps the tickets of that project only', async (t) => {
   assert.equal(report.project, 'beta');
   assert.deepEqual(
     report.tickets.map(({ id }) => id),
-    [tickets.readyOnTrack.id, tickets.inProgressDueToday.id, tickets.carriedDone.id, tickets.doneLate.id],
+    [tickets.readyOnTrack.id, tickets.inProgressDueToday.id, tickets.doneLate.id],
   );
   assert.deepEqual(report.plan, {
     start: '2026-11-19',
     days: [{ date: '2026-11-19', hours: 8, entries: [{ ...id(tickets.inProgressDueToday, 'beta'), hours: 3 }, { ...id(tickets.readyOnTrack, 'beta'), hours: 5 }] }],
   });
   const text = await h.taigent(['tickets', ...RANGE, '--project', 'beta'], { env: ENV });
-  assert.match(text.stdout, /^Tickets 2026-11-16 to 2026-11-22 in beta, assigned to taigent-bot, today 2026-11-19: 4, /);
+  assert.match(text.stdout, /^Tickets 2026-11-16 to 2026-11-22 in beta, assigned to taigent-bot, today 2026-11-19: 3, /);
 });
 
 test('tickets over a period that does not hold today keeps the tickets due in it: none is carried over; the plan still holds every planned ticket', async (t) => {
@@ -468,7 +488,7 @@ test('tickets over a period that does not hold today keeps the tickets due in it
   const report = result.json<TicketsJson>();
   assert.deepEqual(
     report.tickets.map(({ id }) => id),
-    [tickets.carriedReady.id, notInWeek.doneBeforeDueBefore.id, tickets.carriedDone.id, notInWeek.doneWithoutClosingDay.id],
+    [tickets.carriedReady.id, notInWeek.doneBeforeDueBefore.id, notInWeek.doneLateInWeek.id, notInWeek.doneWithoutClosingDay.id],
     'due in that week, whenever finished; the tickets due before it are not carried over into a past week',
   );
   assert.deepEqual(

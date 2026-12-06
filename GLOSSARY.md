@@ -97,7 +97,7 @@ The tickets of a reporting period. In a Kanban project: the tickets in Ready, In
 _Avoid_: Week's tickets (a period can be any days)
 
 **Carried-over ticket**:
-A ticket due before the period that holds today and either still not finished or finished in that period. It belongs to that period too.
+A ticket due before the period that holds today and still not finished. It belongs to that period too; once finished, it belongs only to the period of its due date.
 _Avoid_: Overdue ticket (once finished it is no longer Overdue)
 
 **Due status**:
@@ -113,7 +113,7 @@ A finished ticket whose finishing day is on or before its due date.
 A finished ticket whose finishing day is after its due date.
 
 **Late reason**:
-Why a ticket finished late: the comment saved with the move that finished it, or one the person who moved it wrote within ten minutes after. Moving a ticket whose due date has passed into Ready for test or Done through Taigent requires it. A Late ticket without one is warned about; one with it is not.
+Why a ticket finished late: the latest comment saved with the move that finished it or a later move into Ready for test or Done, or one the person who made that move wrote within ten minutes after. Moving a ticket whose due date has passed into Ready for test or Done through Taigent requires it. A Late ticket without one is warned about; one with it is not.
 _Avoid_: Excuse, delay note
 
 **Overdue**:
