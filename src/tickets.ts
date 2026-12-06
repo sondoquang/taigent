@@ -8,7 +8,7 @@ import { addDays, localDay, localMinute, longDay, parseDay, weekdayName, weekday
 import { readHistories } from './metrics/history.ts';
 import { ProjectNotFoundError } from './metrics/snapshot.ts';
 import { historyStatusName } from './metrics/work.ts';
-import type { TaigaAssignedStory, TaigaClient, TaigaCustomAttribute, TaigaHistoryEntry, TaigaMilestone, TaigaProjectDetail, TaigaProjectTask, TaigaStatus } from './taiga/client.ts';
+import type { TaigaAssignedStory, TaigaClient, TaigaCustomAttribute, TaigaHistoryEntry, TaigaHistoryStatus, TaigaMilestone, TaigaProjectDetail, TaigaProjectTask, TaigaStatus } from './taiga/client.ts';
 
 /** An inclusive range of days: `from` and `to` as written (YYYY-MM-DD), `start`/`end` the instants bounding it. */
 export interface DayRange {
@@ -60,6 +60,11 @@ export interface Ticket {
   finishedAt: string | null;
   /** Null only for a finished ticket with a due date but no known finishing day: it cannot be compared. */
   dueStatus: DueStatus | null;
+  /**
+   * The **Late reason** of a Late ticket: the comment saved with its finishing move, else the first comment its mover
+   * added within REASON_WINDOW_MS after it; null when there is none, or the ticket is not Late.
+   */
+  lateReason: string | null;
   /** Hours: `spentTime` when known (0 included), else `estimate`, else null. */
   effort: number | null;
   effortSource: EffortSource | null;
@@ -136,6 +141,8 @@ export interface TicketsReport {
     /** In Ready while today is on or after its latest start day. */
     lateStart: TicketId[];
     atRisk: TicketId[];
+    /** Late, without a Late reason. */
+    lateWithoutReason: TicketId[];
   };
   /** One entry per At risk ticket, in the order of `tickets`. */
   replan: ReplanEntry[];
@@ -367,24 +374,15 @@ function candidateProgress(story: TaigaAssignedStory, range: DayRange): Progress
   return PROGRESS_GROUPS.find((group) => group === story.status);
 }
 
-/** When a Done story moved to Done: its last status change into Done from another status, else Taiga's closing instant. */
-function movedToDoneAt(closedAt: string | null, history: TaigaHistoryEntry[], statuses: Map<number, TaigaStatus>): string | null {
-  const moved = history.findLast(
-    ({ status }) => status !== null && historyStatusName(status.to, statuses) === 'Done' && historyStatusName(status.from, statuses) !== 'Done',
-  );
-  return moved?.at ?? closedAt;
-}
+/** How long after a move a comment by the one who made it still gives its reason: one written right after dragging the card on the board. */
+const REASON_WINDOW_MS = 10 * 60_000;
 
-/**
- * The Finishing day instant of a finished ticket: its last status change into a finished status from one that is not
- * (none counts as not finished); without one, `doneAt` (when a Done ticket moved to Done; null for Ready for test).
- */
-function finishedAtOf(doneAt: string | null, history: TaigaHistoryEntry[], statuses: Map<number, TaigaStatus>): string | null {
-  const finishing = history.findLast(
-    ({ status }) =>
-      status !== null && FINISHED[historyStatusName(status.to, statuses) ?? ''] === true && FINISHED[historyStatusName(status.from, statuses) ?? ''] !== true,
-  );
-  return finishing?.at ?? doneAt;
+/** The comment saved with `move`, else the first comment its user added within REASON_WINDOW_MS after it, else null. */
+function reasonOf(move: TaigaHistoryEntry, history: TaigaHistoryEntry[]): string | null {
+  if (move.comment !== null || move.user === null) return move.comment;
+  const at = Date.parse(move.at);
+  const later = history.find((entry) => entry !== move && entry.comment !== null && entry.user === move.user && Date.parse(entry.at) >= at && Date.parse(entry.at) - at <= REASON_WINDOW_MS);
+  return later?.comment ?? null;
 }
 
 /** Due status by calendar day: a finished ticket's finishing day, or a ticket not finished `today`, against its due date. */
@@ -930,13 +928,19 @@ export async function readTickets(
   // A Done story is a ticket when it moved to Done or finished in its project's range.
   const stories = candidates.flatMap((candidate) => {
     const { story, progress, isFinished } = candidate;
-    if (!isFinished) return [{ ...candidate, doneAt: null, finishedAt: null }];
+    if (!isFinished) return [{ ...candidate, doneAt: null, finishedAt: null, finishingMove: undefined }];
     const history = histories.get(story.id) ?? [];
     const projectStatuses = statuses.get(story.project.id)!;
-    const doneAt = progress === 'Done' ? movedToDoneAt(story.closedAt, history, projectStatuses) : null;
-    const finishedAt = finishedAtOf(doneAt, history, projectStatuses);
+    const name = (status: TaigaHistoryStatus | null) => historyStatusName(status, projectStatuses);
+    // A Done ticket moved to Done on its last move into Done, else when Taiga closed it; it finishes on its last
+    // finishing move, else when it moved to Done (a Ready for test ticket without one has no finishing day).
+    const doneMove = progress === 'Done' ? history.findLast(({ status }) => status !== null && name(status.to) === 'Done' && name(status.from) !== 'Done') : undefined;
+    const doneAt = progress === 'Done' ? (doneMove?.at ?? story.closedAt) : null;
+    // Into Ready for test or Done from a status that is neither (none counts as neither).
+    const finishingMove = history.findLast(({ status }) => status !== null && FINISHED[name(status.to) ?? ''] === true && FINISHED[name(status.from) ?? ''] !== true) ?? doneMove;
+    const finishedAt = finishingMove?.at ?? doneAt;
     const projectRange = rangeOf(story.project.id);
-    return progress === 'Done' && !inRange(doneAt, projectRange) && !inRange(finishedAt, projectRange) ? [] : [{ ...candidate, doneAt, finishedAt }];
+    return progress === 'Done' && !inRange(doneAt, projectRange) && !inRange(finishedAt, projectRange) ? [] : [{ ...candidate, doneAt, finishedAt, finishingMove }];
   });
   const hourAttributesOf = async (projectId: number, type: 'story' | 'task'): Promise<HourAttributes> => {
     const attributes = (await detailOf(projectId))?.customAttributes[type];
@@ -960,11 +964,12 @@ export async function readTickets(
     methods.set(projectId, await methodOf(projectId));
   }
   const tickets: Ticket[] = [];
-  for (const { story, progress, isFinished, doneAt, finishedAt } of stories) {
+  for (const { story, progress, isFinished, doneAt, finishedAt, finishingMove } of stories) {
     const own = await readHours(client, 'story', story.id, hourAttributesOf(story.project.id, 'story'));
     // Its tasks count only for what the story itself lacks: Spent Time, or any estimate.
     const tasks = own.spentTime === null || (story.totalPoints === null && own.estimate === null) ? await storyTaskHours(story) : [];
     const work = workOf(story.totalPoints, own, tasks, isFinished);
+    const dueStatus = dueStatusOf(story.dueDate, isFinished, finishedAt, today);
     tickets.push({
       id: story.id,
       ref: story.ref,
@@ -978,7 +983,8 @@ export async function readTickets(
       dueDate: story.dueDate,
       closedAt: doneAt,
       finishedAt,
-      dueStatus: dueStatusOf(story.dueDate, isFinished, finishedAt, today),
+      dueStatus,
+      lateReason: dueStatus === 'Late' && finishingMove !== undefined ? reasonOf(finishingMove, histories.get(story.id)!) : null,
       effort: work.effort,
       effortSource: work.effortSource,
       points: story.totalPoints,
@@ -1018,6 +1024,7 @@ export async function readTickets(
       noEstimate: notFinished.filter((ticket) => ticket.estimate === null).map(ticketId),
       lateStart: tickets.filter((ticket) => ticket.progress === 'Ready' && ticket.latestStartDay !== null && today >= ticket.latestStartDay).map(ticketId),
       atRisk: atRisk.map(ticketId),
+      lateWithoutReason: tickets.filter((ticket) => ticket.dueStatus === 'Late' && ticket.lateReason === null).map(ticketId),
     },
     replan: atRisk.map((ticket) => replanOf(ticket, today)),
     newWork: newWork && newWork.length > 0 ? planNewWork(tickets, newWork, start, today) : null,
@@ -1096,8 +1103,9 @@ export function formatTicketsText(report: TicketsReport): string {
     lines.push('', `${project.slug} (${project.name}, ${project.method}): ${project.tickets}`);
     for (const ticket of byProject.get(project.slug) ?? []) {
       const state = ticket.isFinished ? (ticket.finishedAt === null ? 'finished' : `finished ${localMinute(ticket.finishedAt)}`) : 'not finished';
+      const reason = ticket.lateReason === null ? '' : `  (late reason: ${ticket.lateReason.replace(/\s+/g, ' ')})`;
       lines.push(
-        `  #${ticket.ref}  ${ticket.progress}  ${ticket.dueStatus ?? 'unknown'}  due ${ticket.dueDate ?? '-'}  ${state}  ${formatEffort(ticket)}  ${formatPlanned(ticket)}${ticket.subject}`,
+        `  #${ticket.ref}  ${ticket.progress}  ${ticket.dueStatus ?? 'unknown'}  due ${ticket.dueDate ?? '-'}  ${state}  ${formatEffort(ticket)}  ${formatPlanned(ticket)}${ticket.subject}${reason}`,
       );
     }
   }
@@ -1129,6 +1137,7 @@ export function formatTicketsText(report: TicketsReport): string {
       ['Overdue', labels(warnings.overdue)],
       ['No due date', labels(warnings.noDueDate)],
       ['No estimate', labels(warnings.noEstimate)],
+      ['Late without reason', labels(warnings.lateWithoutReason)],
       ['Late start', labels(warnings.lateStart)],
       ['At risk', atRisk],
     ] as const

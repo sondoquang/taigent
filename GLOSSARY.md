@@ -107,6 +107,10 @@ A finished ticket whose finishing day is on or before its due date.
 **Late**:
 A finished ticket whose finishing day is after its due date.
 
+**Late reason**:
+Why a ticket finished late: the comment saved with the move that finished it, or one the person who moved it wrote within ten minutes after. Moving a ticket whose due date has passed into Ready for test or Done through Taigent requires it. A Late ticket without one is warned about; one with it is not.
+_Avoid_: Excuse, delay note
+
 **Overdue**:
 A ticket not finished whose due date has passed.
 _Avoid_: Late (reserved for finished tickets)

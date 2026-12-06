@@ -1373,6 +1373,14 @@ finishing day on or before its due date is `On time`, after it `Late`; with a du
 status is `null` (unknown: it cannot be compared). A ticket not finished whose due date is before today is `Overdue`,
 today `Due today`, after today `On track`. Without a due date, any ticket is `No due date`.
 
+A `Late` ticket's `lateReason` is its **Late reason** (`GLOSSARY.md`): the comment saved with its finishing move (the
+history entry its `finishedAt` comes from; for a `Done` ticket without one, its move to `Done`), as `taigent status
+--reason` saves it ([Status and comment](#status-and-comment)), else the first comment the user who made that move
+added at most 10 minutes after it (one written right after dragging the card on the board). A comment deleted on
+Taiga does not count, nor does a comment by someone else, one written later, or the reason of an earlier finishing
+move of a ticket QA/QC sent back. `lateReason` is null for a ticket that is not `Late`, and for a `Late` one without
+such a comment or without a finishing move in its history; `warnings.lateWithoutReason` lists the latter.
+
 **Effort** (`GLOSSARY.md`) is in hours. The custom attributes "Spent Time" and "Estimate" are found by name in each
 project (trimmed, any case), since their ids differ from project to project; a value counts when it holds a number.
 Each ticket gives:
@@ -1417,7 +1425,8 @@ null, `atRisk` false and `sharingTickets` empty; one not finished without a due 
 
 `warnings` holds lists of tickets (`ref`, project slug), each in the order of `tickets`: `overdue` (not finished, due
 date passed), `noDueDate` and `noEstimate` (not finished, so out of the plan; neither points nor an Estimate; a ticket
-can be in both), `lateStart` (in `Ready` while today is on or after its `latestStartDay`) and `atRisk`.
+can be in both), `lateStart` (in `Ready` while today is on or after its `latestStartDay`), `atRisk`, and
+`lateWithoutReason` (`Late` with a null `lateReason`).
 
 `replan` has one entry per At risk ticket, in the same order as `warnings.atRisk`: `ref`, `project` (slug), `id`,
 `subject`, `dueDate` (current), `proposedDueDate` (its `plannedFinishDay`), `sharingTickets` and `comment`, a drafted
@@ -1497,10 +1506,11 @@ one line per day (`2026-11-19 Thu  8h: alpha#3 4h, beta#1 4h`), or `Plan from <d
 `none in these projects`) comes before the plan. Then each project (`alpha (Alpha, scrum): 6`, its method) with one
 line per ticket (ref, progress group, due status, due date, `finished <local time>` or
 `not finished`, effort, for a ticket with remaining work `remaining 5h, start by <day>, planned finish <day>` with
-` (at risk)` when At risk, as far as it has them, then subject); hours spent on its tasks read `4.5h (from tasks)`, an
+` (at risk)` when At risk, as far as it has them, then subject, and for a `Late` ticket with a Late reason
+`  (late reason: <reason>)`, its line breaks as spaces); hours spent on its tasks read `4.5h (from tasks)`, an
 estimated effort `5h (estimated from points)`, `6h (estimated from Estimate)` or `6h (estimated from tasks' Estimate)`,
 a missing one `no effort`. Then `Warnings:` with one line per non-empty list
-(`Overdue`, `No due date`, `No estimate`, `Late start`, `At risk`, the last naming each ticket's sharing tickets as
+(`Overdue`, `No due date`, `No estimate`, `Late without reason`, `Late start`, `At risk`, the last naming each ticket's sharing tickets as
 `alpha#2 (shares its days with beta#1, alpha#3)`), and `Re-plan, written to Taiga only once approved:` with one line
 per entry (`alpha#2 due 2026-11-20 -> 2026-11-23: <comment>`); each section is left out when empty. Before the
 warnings, `Sprints:` gives one line per sprint (`alpha Sprint 3, 2026-11-09 to 2026-11-20: stories 0/3 closed, tasks
@@ -1525,12 +1535,12 @@ warnings, `Sprints:` gives one line per sprint (`alpha Sprint 3, 2026-11-09 to 2
     { "id": 281, "ref": 84, "subject": "Guideline flow", "status": "Ready for test", "progress": "Ready for test",
       "isFinished": true, "project": { "id": 11, "slug": "vigo-medical-hub", "name": "Vigo - Medical Hub" }, "sprint": null,
       "assignees": ["son.do", "an.tran"], "dueDate": "2026-11-18", "closedAt": null,
-      "finishedAt": "2026-11-18T09:12:40.118Z", "dueStatus": "Late", "effort": 8, "effortSource": "spent",
+      "finishedAt": "2026-11-18T09:12:40.118Z", "dueStatus": "Late", "lateReason": "Chờ API bên đối tác tới 18/11", "effort": 8, "effortSource": "spent",
       "points": 5, "spentTime": 8, "spentSource": "story", "estimate": 5, "estimateSource": "points",
       "remainingWork": null, "latestStartDay": null, "plannedFinishDay": null, "atRisk": false, "sharingTickets": [] },
     { "id": 290, "ref": 2, "subject": "Export", "status": "Ready", "progress": "Ready", "isFinished": false,
       "project": { "id": 11, "slug": "vigo-medical-hub", "name": "Vigo - Medical Hub" }, "sprint": 21, "assignees": ["son.do"],
-      "dueDate": "2026-11-20", "closedAt": null, "finishedAt": null, "dueStatus": "On track", "effort": 5,
+      "dueDate": "2026-11-20", "closedAt": null, "finishedAt": null, "dueStatus": "On track", "lateReason": null, "effort": 5,
       "effortSource": "points", "points": 5, "spentTime": null, "spentSource": null, "estimate": 5, "estimateSource": "points",
       "remainingWork": 5, "latestStartDay": "2026-11-20",
       "plannedFinishDay": "2026-11-23", "atRisk": true,
@@ -1578,7 +1588,8 @@ warnings, `Sprints:` gives one line per sprint (`alpha Sprint 3, 2026-11-09 to 2
     "noDueDate": [{ "ref": 12, "project": "internal-taigent" }],
     "noEstimate": [{ "ref": 12, "project": "internal-taigent" }],
     "lateStart": [{ "ref": 1, "project": "vigo-auth" }],
-    "atRisk": [{ "ref": 2, "project": "vigo-medical-hub" }, { "ref": 7, "project": "vigo-medical-hub" }]
+    "atRisk": [{ "ref": 2, "project": "vigo-medical-hub" }, { "ref": 7, "project": "vigo-medical-hub" }],
+    "lateWithoutReason": []
   },
   "replan": [
     { "ref": 2, "project": "vigo-medical-hub", "id": 290, "subject": "Export", "dueDate": "2026-11-20",
@@ -1623,7 +1634,7 @@ Spent Time nor an estimate.
 
 ## Status and comment
 
-`taigent status --project <slug> <ref> <status> [--spent <hours>] [--tested] [--json]` moves the user's ticket `#<ref>` of one project to a
+`taigent status --project <slug> <ref> <status> [--spent <hours>] [--tested] [--reason <text>] [--json]` moves the user's ticket `#<ref>` of one project to a
 status; `taigent comment --project <slug> <ref> <text> [--json]` adds a comment to it. Both write at once, without
 `--yes`: they touch one **ticket** (`GLOSSARY.md`) of the user, named on the command line, which is the request
 itself (the skill `taiga-update-ticket` runs them from a chat message). The ref is `84` or `#84`. The words after it
@@ -1636,9 +1647,10 @@ the project's statuses.
 Both read `GET /users/me`, `GET /projects/by_slug` and the user's stories of the project
 (`GET /userstories?assigned_users=<me>&project=<id>`); a ref that is not one of them (someone else's story, or no
 such story) is exit 2, nothing written. `status` then reads `GET /userstory-statuses?project=<id>` (an unknown status:
-exit 2, listing the project's statuses) and sends `PATCH /userstories/<id>` with `{ status, version }`; when the ticket
-already has that status it writes nothing and exits 0. `comment` sends `{ comment, version }`, which Taiga keeps in the
-story's history. A story changed on Taiga since it was read is a `conflict` (exit 5) with `key: "#<ref>"`.
+exit 2, listing the project's statuses) and sends `PATCH /userstories/<id>` with `{ status, version }` (plus `comment`
+with `--reason`); when the ticket already has that status it writes nothing and exits 0. `comment` sends
+`{ comment, version }`, which Taiga keeps in the story's history.
+A story changed on Taiga since it was read is a `conflict` (exit 5) with `key: "#<ref>"`.
 Moving a ticket to a closed status (`Done`, `Archived`) closes it: Taiga records its closing time, which
 [Tickets](#tickets) reports (3 or more closed within a minute show as a bulk close).
 
@@ -1648,17 +1660,25 @@ Taiga already, or come with `--spent <hours>` (a number above 0, e.g. `3` or `1.
 `PATCH /userstories/custom-attributes-values/<id>` (`{ attributes_values, version }`, the story's other values kept),
 then the status; it also works with any other status, and writes nothing when the story already holds that number.
 Moving a ticket into `Done` also needs `--tested`: the user confirms it was tested and passed (`taiga-update-ticket`
-asks first). Without them it is exit 2 and nothing is written: `#84 has no Spent Time: moving it to Ready for test
-needs the hours you spent, e.g. taigent status --project vigo-auth 84 --spent 3 Ready for test`, or
-`moving #84 to Done needs --tested: confirm that it was tested and passed`. A project without a story "Spent Time"
-attribute needs no hours, but `--spent` there is exit 2. `--spent` and `--tested` on another command, or a `--spent`
-that is not a number above 0, are a usage error (exit 2) before Taiga is contacted.
+asks first). Moving a ticket whose due date is before today (local, the clock of [Tickets](#tickets), `TAIGENT_NOW`
+included) into `Ready for test` or `Done` also needs `--reason <text>`, why it is late: it goes in the same `PATCH` as
+the status, as its comment, so the story's history keeps it on the move itself, where [Tickets](#tickets) reads its
+**Late reason**. A move on the due date needs none; nor does a move into another status, and `--reason` with a status
+the ticket already has writes nothing. Without them it is exit 2 and nothing is written: `#84 has no Spent Time:
+moving it to Ready for test needs the hours you spent, e.g. taigent status --project vigo-auth 84 --spent 3 Ready for
+test`, `moving #84 to Done needs --tested: confirm that it was tested and passed`, or `#84 was due 2026-11-18: moving
+it to Ready for test needs the reason it is late, e.g. taigent status --project vigo-auth 84 --reason '<why>' Ready for
+test`. A project without a story "Spent Time" attribute needs no hours, but `--spent` there is exit 2. `--spent`,
+`--tested` and `--reason` on another command, a `--spent` that is not a number above 0, or an empty `--reason`, are a
+usage error (exit 2) before Taiga is contacted.
 
 Text output: `#84 Login form (vigo-auth): In progress → Ready for test, Spent Time none → 3h` (`, Spent Time …` only
-with `--spent`; `, Spent Time already 3h` when it held it), `#84 Login form (vigo-auth) is already Done: nothing
-changed`, or `Commented on #84 Login form (vigo-auth)`. `status --json` prints
-`{ "ticket": { "id", "ref", "subject", "project": { "id", "slug", "name" } }, "from", "to", "isClosed", "changed", "spentTime" }`
-(`isClosed`: whether `to` is a closed status; `spentTime`: `{ "from", "to", "changed" }` with `--spent`, else null);
+with `--spent`; `, Spent Time already 3h` when it held it; `, with the reason` when `--reason` was saved),
+`#84 Login form (vigo-auth) is already Done: nothing changed`, or `Commented on #84 Login form (vigo-auth)`.
+`status --json` prints
+`{ "ticket": { "id", "ref", "subject", "project": { "id", "slug", "name" } }, "from", "to", "isClosed", "changed", "spentTime", "reason" }`
+(`isClosed`: whether `to` is a closed status; `spentTime`: `{ "from", "to", "changed" }` with `--spent`, else null;
+`reason`: the `--reason` saved with the move, else null);
 `comment --json` prints `{ "ticket", "comment" }`.
 
 ## Due
@@ -1692,7 +1712,7 @@ text, split at line breaks into messages of at most 4096 characters). Meant for 
 
 | Kind | Days read | Message |
 |---|---|---|
-| `week` | Monday to Sunday of today | The counts by progress group, the whole **plan** day by day (hours and tickets), then every warning: Overdue, no due date, no estimate (neither points nor Estimate), **Late start**, and **At risk** (planned finish day and the tickets sharing its days) |
+| `week` | Monday to Sunday of today | The counts by progress group, the whole **plan** day by day (hours and tickets), then every warning: Overdue, no due date, no estimate (neither points nor Estimate), Late without a **Late reason**, **Late start**, and **At risk** (planned finish day and the tickets sharing its days) |
 | `day` | today | The plan's entries of today (hours per ticket), the tickets whose latest start day is today, the **Due today** and the **Overdue** ones |
 | `eod` | today | The **end-of-day reminder**: unfinished planned tickets due today or earlier, the **re-plan** entries among them, and the hint: reply "đóng hết"/"đóng #<số>" with the hours spent to move them to `Ready for test`, or "duyệt re-plan" to approve the re-plan (`taiga-update-ticket`); nothing is sent when there are none |
 

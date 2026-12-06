@@ -73,6 +73,7 @@ export function notifyMessage(kind: NotifyKind, report: TicketsReport): string |
       ...section('Quá hạn', listed(warnings.overdue)),
       ...section('Chưa có hạn', listed(warnings.noDueDate)),
       ...section('Chưa có point hay Estimate', listed(warnings.noEstimate)),
+      ...section('Xong trễ hạn mà không ghi lý do', listed(warnings.lateWithoutReason)),
       ...section('Đã tới ngày phải bắt đầu mà còn Ready', listed(warnings.lateStart, (ticket) => ` · bắt đầu muộn nhất ${shortDay(ticket.latestStartDay!)}`)),
       ...section('Có nguy cơ trễ hạn', listed(warnings.atRisk, (ticket) => {
         const sharing = ticket.sharingTickets.length === 0 ? '' : `, chung ngày với ${ticket.sharingTickets.map((id) => ticketLabel(id, ticket.project.slug)).join(', ')}`;
