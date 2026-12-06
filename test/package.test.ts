@@ -16,6 +16,9 @@ const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const PACKAGE = JSON.parse(await readFile(join(REPO_ROOT, 'package.json'), 'utf8')) as { scripts: Record<string, string> };
 /** Files `setup --project` writes that it generates rather than copies from the package. */
 const GENERATED = ['.mcp.json', '.codex/config.toml', 'package.json', '.gitignore'];
+/** The vendored engineering skills `setup --project` installs: the skills-lock.json entries from mattpocock/skills. */
+const LOCK = JSON.parse(await readFile(join(REPO_ROOT, 'skills-lock.json'), 'utf8')) as { skills: Record<string, { source: string }> };
+const VENDORED = Object.keys(LOCK.skills).filter((name) => LOCK.skills[name]!.source === 'mattpocock/skills').sort();
 
 /** `npm pack --dry-run` of the repository (runs `prepare`): the paths the package holds. */
 async function packedFiles(): Promise<string[]> {
@@ -42,16 +45,24 @@ test('the package holds the CLI build, everything setup --project copies and eve
   t.after(() => rm(empty, { recursive: true, force: true }));
   // Its own config directory: setup looks for a stored login, never the developer's.
   const setup = await runTaigent(['setup', '--project', '--dry-run', '--json'], { env: { ...OFFLINE, TAIGENT_CONFIG_DIR: join(empty, '.config') }, cwd: empty });
-  const copied = setup.json<{ files: { path: string }[] }>().files.map(({ path }) => path).filter((path) => !GENERATED.includes(path));
+  const report = setup.json<{ files: { path: string }[]; vendoredSkills: string[] }>();
+  assert.deepEqual(report.vendoredSkills, VENDORED);
+  // setup reads the vendored list from skills-lock.json at run time.
+  assert.ok(files.has('skills-lock.json'), 'skills-lock.json is not in the package');
+  const copied = report.files.map(({ path }) => path).filter((path) => !GENERATED.includes(path));
   assert.ok(copied.some((path) => path.startsWith('.agents/skills/')), setup.stdout);
+  for (const name of VENDORED) assert.ok(copied.includes(`.claude/skills/${name}/SKILL.md`), `${name} (vendored) is not installed by setup --project`);
   for (const path of copied) {
-    const source = path.replace(/^\.claude\/skills\//, '.agents/skills/');
+    // The vendored skills' notice is written into each skills directory from the package root.
+    const source = path.endsWith('/THIRD_PARTY_NOTICES.md') ? 'THIRD_PARTY_NOTICES.md' : path.replace(/^\.claude\/skills\//, '.agents/skills/');
     assert.ok(files.has(source), `${source} (copied by setup --project) is not in the package`);
   }
 
   const cited = new Set<string>();
   for (const file of files) {
     if (!/^(\.agents|tools|\.codex)\//.test(file)) continue;
+    // A vendored skill's docs/ paths are the project's own docs (e.g. setup-matt-pocock-skills writes docs/agents/).
+    if (VENDORED.some((name) => file.startsWith(`.agents/skills/${name}/`))) continue;
     for (const [doc] of (await readFile(join(REPO_ROOT, file), 'utf8')).matchAll(/docs\/[\w./-]*\w\.md/g)) cited.add(doc);
   }
   assert.ok(cited.has('docs/cli.md'), [...cited].join(', '));

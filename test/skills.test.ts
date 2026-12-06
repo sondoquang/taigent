@@ -162,7 +162,7 @@ test('skills commands outside a repository root are a usage error (exit 2)', asy
 });
 
 const BA_SKILLS = ['taiga-ba-change-request', 'taiga-ba-check-requirements', 'taiga-ba-daily', 'taiga-ba-discover', 'taiga-ba-elicit', 'taiga-ba-model', 'taiga-ba-prioritize', 'taiga-ba-refine', 'taiga-ba-specify', 'taiga-ba-to-backlog', 'taiga-ba-uat'];
-const TAIGENT_SKILLS = ['ask-taigent', 'prd-to-taiga', 'taiga-apply-backlog', ...BA_SKILLS, 'taiga-bootstrap-project', 'taiga-create-user-story', 'taiga-dashboard', 'taiga-my-tickets', 'taiga-plan-backlog', 'taiga-plan-sprint', 'taiga-review-backlog', 'taiga-setup', 'taiga-status-report', 'taiga-update-ticket', 'taiga-upload-docs'];
+const TAIGENT_SKILLS = ['ask-taigent', 'prd-to-taiga', 'taiga-apply-backlog', ...BA_SKILLS, 'taiga-bootstrap-project', 'taiga-create-user-story', 'taiga-dashboard', 'taiga-my-tickets', 'taiga-plan-backlog', 'taiga-plan-sprint', 'taiga-review-backlog', 'taiga-setup', 'taiga-status-report', 'taiga-ticket-context', 'taiga-update-ticket', 'taiga-upload-docs'];
 
 test('the repository holds exactly the Taigent skills, with Claude copies that match .agents/skills', async () => {
   const result = await skills(['check', '--json'], REPO_ROOT);
@@ -204,11 +204,11 @@ async function readSkill(skill: string): Promise<{ frontmatter: SkillFrontmatter
 
 /**
  * `taigent` commands a skill may pre-approve. The plan-gated writing ones make a skill explicit-only; `status`,
- * `comment` and `due` edit one of the user's own tickets, named in the request itself, so their skill may run
+ * `comment` and `due` edit one of the user's own tickets (or tasks), named in the request itself, so their skill may run
  * implicitly. The `review` subcommands are listed one by one: setting a verdict is the reviewer's own decision.
- * `sprint` covers `sprint create` and `sprint add`, which write behind `--yes` like `apply`.
+ * `sprint` covers `sprint create` and `sprint add`, which write behind `--yes` like `apply`. `show` only reads.
  */
-const TAIGENT_COMMANDS = ['validate', 'preview', 'plan', 'apply', 'bootstrap', 'upload', 'tickets', 'status', 'comment', 'due', 'projects', 'snapshot', 'adopt', 'pull', 'metrics', 'trace', 'report', 'sprint', 'review approve', 'review request-changes', 'review comment', 'review resolve'];
+const TAIGENT_COMMANDS = ['validate', 'preview', 'plan', 'apply', 'bootstrap', 'upload', 'tickets', 'status', 'comment', 'due', 'projects', 'snapshot', 'adopt', 'pull', 'metrics', 'trace', 'report', 'sprint', 'show', 'review approve', 'review request-changes', 'review comment', 'review resolve'];
 /** The review subcommands that set a verdict. */
 const VERDICT_COMMANDS = ['review approve', 'review request-changes'];
 const WRITING_COMMANDS = ['apply', 'bootstrap', 'upload', 'sprint'];
@@ -259,6 +259,7 @@ test('each taiga-* skill and prd-to-taiga pre-approve only the commands of their
     'taiga-plan-sprint': shellRules('report', 'sprint'),
     'taiga-my-tickets': shellRules('tickets', 'projects'),
     'taiga-update-ticket': shellRules('tickets', 'status', 'comment', 'due'),
+    'taiga-ticket-context': ['Bash', 'PowerShell'].flatMap((shell) => [...['show', 'tickets', 'trace', 'comment'].map((command) => `${shell}(npx taigent ${command} *)`), `${shell}(gh issue view *)`]),
     'taiga-dashboard': shellRules('metrics'),
     'taiga-status-report': [],
     'taiga-setup': [],
@@ -369,6 +370,18 @@ test('taiga-plan-sprint writes sprints only through taigent sprint, runs only wh
   assert.deepEqual(allowedTools, shellRules('report', 'sprint'));
   const router = await readFile(join(REPO_ROOT, '.agents/skills/ask-taigent/SKILL.md'), 'utf8');
   assert.match(router, /`taiga-plan-sprint`/);
+});
+
+test('taiga-ticket-context reads an item from Taiga, writes only comments, may be invoked implicitly, leaves the choice of engineering skill to the developer, and ask-taigent routes to it', async () => {
+  const { frontmatter, allowedTools, openai } = await readSkill('taiga-ticket-context');
+
+  assert.notEqual(frontmatter['disable-model-invocation'], true);
+  assert.equal(openai.policy?.allow_implicit_invocation, true);
+  // It hands over to the engineering skills: pre-approving one would let it run that skill on its own.
+  assert.ok(allowedTools.every((tool) => !tool.startsWith('Skill(')), allowedTools.join(' '));
+  assert.ok(allowedTools.every((tool) => !['status', 'due', ...WRITING_COMMANDS].includes(SHELL_RULE.exec(tool)?.[2] ?? '')), allowedTools.join(' '));
+  const router = await readFile(join(REPO_ROOT, '.agents/skills/ask-taigent/SKILL.md'), 'utf8');
+  assert.match(router, /`taiga-ticket-context`/);
 });
 
 test('taiga-setup gives the repository MCP server entries, run from node_modules, as its project-scope entries, and the server version is pinned exactly', async () => {

@@ -4,7 +4,7 @@ import type { FakeTaiga } from './support/fake-taiga.ts';
 import { startHarness } from './support/harness.ts';
 
 interface StatusJson {
-  ticket: { id: number; ref: number; subject: string; project: { slug: string } };
+  ticket: { type: 'story' | 'task'; id: number; ref: number; subject: string; project: { slug: string } };
   from: string;
   to: string;
   isClosed: boolean;
@@ -16,14 +16,19 @@ interface StatusJson {
 // Thursday 2026-11-19, 10:00 in UTC+7: a ticket due 2026-11-18 is overdue, one due 2026-11-19 is not.
 const NOW_ENV = { TZ: 'Asia/Ho_Chi_Minh', TAIGENT_NOW: '2026-11-19T03:00:00.000Z' };
 
-/** A project with one planned ticket of the fake user (`In progress`) and one story of someone else. */
+/**
+ * A project with one planned ticket of the fake user (`In progress`), one story of someone else, one task of the fake
+ * user (`New`) in someone else's story and one task of someone else.
+ */
 function seed(fake: FakeTaiga) {
   const me = fake.user.id;
   const other = fake.addUser({ username: 'other' }).id;
   const alpha = fake.addProject({ slug: 'alpha', name: 'Alpha', members: [me, other] });
   const mine = Object.assign(fake.addUserStory({ project: alpha.id, subject: 'Login form' }), { assigned_users: [me], status_name: 'In progress' });
   const theirs = Object.assign(fake.addUserStory({ project: alpha.id, subject: 'Their story' }), { assigned_users: [other] });
-  return { alpha, mine, theirs };
+  const myTask = Object.assign(fake.addTask({ project: alpha.id, user_story: theirs.id, subject: 'Build the API' }), { assigned_to: me });
+  const theirTask = Object.assign(fake.addTask({ project: alpha.id, user_story: theirs.id, subject: 'Their task' }), { assigned_to: other });
+  return { alpha, mine, theirs, myTask, theirTask };
 }
 
 const patches = (fake: FakeTaiga) => fake.requests.filter((request) => request.method === 'PATCH');
@@ -40,7 +45,7 @@ test('status moves your ticket to the named status at once (any case, words unqu
   const done = await h.taigent(['status', '--project', 'alpha', `#${mine.ref}`, 'Done', '--tested', '--json']);
   assert.equal(done.code, 0, done.stderr);
   assert.deepEqual(done.json<StatusJson>(), {
-    ticket: { id: mine.id, ref: mine.ref, subject: 'Login form', project: { id: mine.project, slug: 'alpha', name: 'Alpha' } },
+    ticket: { type: 'story', id: mine.id, ref: mine.ref, subject: 'Login form', project: { id: mine.project, slug: 'alpha', name: 'Alpha' } },
     from: 'Ready for test',
     to: 'Done',
     isClosed: true,
@@ -64,21 +69,25 @@ test('status writes nothing when the ticket already has that status', async (t) 
   assert.deepEqual(patches(h.fake), []);
 });
 
-test("status and comment refuse a story that is not yours, an unknown ref or an unknown status (exit 2, nothing written)", async (t) => {
+test("status and comment refuse a story or task that is not yours, an unknown ref or an unknown status (exit 2, nothing written)", async (t) => {
   const h = await startHarness(t);
-  const { mine, theirs } = seed(h.fake);
+  const { mine, theirs, theirTask } = seed(h.fake);
 
   const notMine = await h.taigent(['status', '--project', 'alpha', String(theirs.ref), 'Done']);
+  const notMyTask = await h.taigent(['comment', '--project', 'alpha', String(theirTask.ref), 'done']);
   const unknownRef = await h.taigent(['comment', '--project', 'alpha', '999', 'done']);
   const unknownStatus = await h.taigent(['status', '--project', 'alpha', String(mine.ref), 'Finished']);
 
   assert.equal(notMine.code, 2);
-  assert.match(notMine.stderr, new RegExp(`#${theirs.ref} is not a ticket of taigent-bot in alpha`));
+  assert.match(notMine.stderr, new RegExp(`#${theirs.ref} is not a ticket or task of taigent-bot in alpha \\(no user story or task #${theirs.ref} assigned to them\\)`));
+  assert.equal(notMyTask.code, 2);
+  assert.match(notMyTask.stderr, new RegExp(`#${theirTask.ref} is not a ticket or task of taigent-bot in alpha`));
   assert.equal(unknownRef.code, 2);
-  assert.match(unknownRef.stderr, /#999 is not a ticket of taigent-bot in alpha/);
+  assert.match(unknownRef.stderr, /#999 is not a ticket or task of taigent-bot in alpha/);
   assert.equal(unknownStatus.code, 2);
   assert.match(unknownStatus.stderr, /unknown user story status "Finished" in alpha; use one of: New, Ready, In progress, Ready for test, Done, Archived/);
   assert.deepEqual(patches(h.fake), []);
+  assert.deepEqual(h.fake.state.comments, []);
   assert.equal(theirs.is_closed, false);
 });
 
@@ -217,7 +226,7 @@ test('comment takes a text after -- as is, even one that starts with a dash or s
 
   assert.equal(result.code, 0, result.stderr);
   assert.deepEqual(result.json<{ ticket: { ref: number }; comment: string }>(), {
-    ticket: { id: mine.id, ref: mine.ref, subject: 'Login form', project: { id: mine.project, slug: 'alpha', name: 'Alpha' } },
+    ticket: { type: 'story', id: mine.id, ref: mine.ref, subject: 'Login form', project: { id: mine.project, slug: 'alpha', name: 'Alpha' } },
     comment: text,
   });
   assert.deepEqual(h.fake.state.comments, [{ itemType: 'userstory', item: mine.id, user: h.fake.user.id, comment: text }]);
@@ -245,8 +254,111 @@ test('status and comment need --project, a ref and what to write (exit 2 before 
   assert.deepEqual(h.fake.requests, []);
 });
 
+test('status moves your task with the task statuses, in one PATCH of the task', async (t) => {
+  const h = await startHarness(t);
+  const { myTask } = seed(h.fake);
+
+  const moved = await h.taigent(['status', '--project', 'alpha', String(myTask.ref), 'in', 'PROGRESS', '--json']);
+
+  assert.equal(moved.code, 0, moved.stderr);
+  assert.deepEqual(moved.json<StatusJson>(), {
+    ticket: { type: 'task', id: myTask.id, ref: myTask.ref, subject: 'Build the API', project: { id: myTask.project, slug: 'alpha', name: 'Alpha' } },
+    from: 'New',
+    to: 'In progress',
+    isClosed: false,
+    changed: true,
+    spentTime: null,
+    reason: null,
+  });
+  assert.deepEqual(patches(h.fake).map((request) => request.path), [`/tasks/${myTask.id}`]);
+  assert.equal(myTask.status_name, 'In progress');
+
+  const unknown = await h.taigent(['status', '--project', 'alpha', String(myTask.ref), 'Done']);
+  assert.equal(unknown.code, 2);
+  assert.match(unknown.stderr, /unknown task status "Done" in alpha; use one of: New, In progress, Ready for test, Closed, Needs Info/);
+});
+
+test('status into Ready for test or Closed of your task needs its Spent Time, Closed also --tested', async (t) => {
+  const h = await startHarness(t);
+  const { alpha, myTask } = seed(h.fake);
+  const spent = h.fake.addCustomAttribute({ itemType: 'task', project: alpha.id, name: 'Spent Time', type: 'number' });
+  const values = () => h.fake.state.customAttributeValues.find((v) => v.itemType === 'task' && v.item === myTask.id)!.attributes_values;
+
+  const refused = await h.taigent(['status', '--project', 'alpha', String(myTask.ref), 'Ready', 'for', 'test']);
+  assert.equal(refused.code, 2);
+  assert.match(refused.stderr, new RegExp(`#${myTask.ref} has no Spent Time: moving it to Ready for test needs the hours you spent`));
+  assert.deepEqual(patches(h.fake), []);
+
+  const ready = await h.taigent(['status', '--project', 'alpha', String(myTask.ref), '--spent', '1.5', 'Ready', 'for', 'test']);
+  assert.equal(ready.code, 0, ready.stderr);
+  assert.equal(ready.stdout, `#${myTask.ref} Build the API (alpha): New → Ready for test, Spent Time none → 1.5h\n`);
+  assert.deepEqual(values(), { [spent.id]: 1.5 });
+  assert.equal(myTask.status_name, 'Ready for test');
+
+  const untested = await h.taigent(['status', '--project', 'alpha', String(myTask.ref), 'Closed']);
+  assert.equal(untested.code, 2);
+  assert.match(untested.stderr, new RegExp(`moving #${myTask.ref} to Closed needs --tested: confirm that it was tested and passed`));
+
+  const closed = await h.taigent(['status', '--project', 'alpha', String(myTask.ref), 'Closed', '--tested', '--json']);
+  assert.equal(closed.code, 0, closed.stderr);
+  assert.equal(closed.json<StatusJson>().isClosed, true);
+  assert.equal(myTask.is_closed, true);
+  assert.ok(myTask.finished_date !== null, 'closing records the closing time');
+});
+
+test('status of your task whose due date has passed needs --reason into Ready for test; --spent without a task Spent Time is refused', async (t) => {
+  const h = await startHarness(t);
+  const { alpha, myTask } = seed(h.fake);
+  // A story Spent Time only: tasks of this project need no hours, and --spent on a task has nowhere to go.
+  h.fake.addCustomAttribute({ itemType: 'userstory', project: alpha.id, name: 'Spent Time', type: 'number' });
+  myTask.due_date = '2026-11-18';
+
+  const noAttribute = await h.taigent(['status', '--project', 'alpha', String(myTask.ref), '--spent', '2', 'In', 'progress'], { env: NOW_ENV });
+  assert.equal(noAttribute.code, 2);
+  assert.match(noAttribute.stderr, /alpha has no task attribute "Spent Time": --spent has nowhere to go/);
+
+  const refused = await h.taigent(['status', '--project', 'alpha', String(myTask.ref), 'Ready', 'for', 'test'], { env: NOW_ENV });
+  assert.equal(refused.code, 2);
+  assert.match(refused.stderr, new RegExp(`#${myTask.ref} was due 2026-11-18: moving it to Ready for test needs the reason it is late`));
+  assert.deepEqual(patches(h.fake), []);
+
+  const moved = await h.taigent(['status', '--project', 'alpha', String(myTask.ref), '--reason', 'API docs came late', 'Ready', 'for', 'test', '--json'], { env: NOW_ENV });
+  assert.equal(moved.code, 0, moved.stderr);
+  assert.equal(moved.json<StatusJson>().reason, 'API docs came late');
+  assert.equal(patches(h.fake).length, 1, 'the status and its reason go in one PATCH');
+  assert.deepEqual(h.fake.state.comments, [{ itemType: 'task', item: myTask.id, user: h.fake.user.id, comment: 'API docs came late' }]);
+});
+
+test('comment adds a comment to your task', async (t) => {
+  const h = await startHarness(t);
+  const { myTask } = seed(h.fake);
+
+  const result = await h.taigent(['comment', '--project', 'alpha', String(myTask.ref), 'API', 'merged', '--json']);
+
+  assert.equal(result.code, 0, result.stderr);
+  assert.deepEqual(result.json<{ ticket: { type: string; ref: number }; comment: string }>(), {
+    ticket: { type: 'task', id: myTask.id, ref: myTask.ref, subject: 'Build the API', project: { id: myTask.project, slug: 'alpha', name: 'Alpha' } },
+    comment: 'API merged',
+  });
+  assert.deepEqual(patches(h.fake).map((request) => request.path), [`/tasks/${myTask.id}`]);
+  assert.deepEqual(h.fake.state.comments, [{ itemType: 'task', item: myTask.id, user: h.fake.user.id, comment: 'API merged' }]);
+});
+
+test('status reports a conflict naming your task when someone changed it meanwhile (exit 5)', async (t) => {
+  const h = await startHarness(t);
+  const { alpha, myTask } = seed(h.fake);
+  const needsInfo = h.fake.state.taskStatuses.find((s) => s.project === alpha.id && s.name === 'Needs Info')!;
+  h.fake.onRequest({ method: 'GET', path: '/task-statuses', run: () => h.fake.editItem(myTask, { status: needsInfo.id, status_name: 'Needs Info' }) });
+
+  const result = await h.taigent(['status', '--project', 'alpha', String(myTask.ref), 'In', 'progress', '--json']);
+
+  assert.equal(result.code, 5);
+  assert.equal(result.json<{ error: { kind: string; key: string } }>().error.key, `#${myTask.ref}`);
+  assert.equal(myTask.status_name, 'Needs Info');
+});
+
 interface DueJson {
-  ticket: { id: number; ref: number; subject: string; project: { id: number; slug: string; name: string } };
+  ticket: { type: 'story'; id: number; ref: number; subject: string; project: { id: number; slug: string; name: string } };
   from: string | null;
   to: string;
   changed: boolean;
@@ -262,7 +374,7 @@ test('due sets the due date of your ticket and adds the words after the day as a
 
   assert.equal(result.code, 0, result.stderr);
   assert.deepEqual(result.json<DueJson>(), {
-    ticket: { id: mine.id, ref: mine.ref, subject: 'Login form', project: { id: mine.project, slug: 'alpha', name: 'Alpha' } },
+    ticket: { type: 'story', id: mine.id, ref: mine.ref, subject: 'Login form', project: { id: mine.project, slug: 'alpha', name: 'Alpha' } },
     from: '2026-11-20',
     to: '2026-11-24',
     changed: true,

@@ -173,6 +173,8 @@ export interface FakeUserStory {
   points: FakePoints;
   is_closed: boolean;
   is_blocked: boolean;
+  /** Why it is blocked (absent: no note); set it with `editItem` or `Object.assign`. */
+  blocked_note?: string;
   /** When the story was closed (ISO 8601), null while open. */
   finish_date: string | null;
   /** Due day (YYYY-MM-DD, no time), null when the story has none. */
@@ -339,7 +341,7 @@ export interface FakeApplicationToken {
 export type FakeItem = FakeEpic | FakeUserStory | FakeTask | FakeIssue;
 
 /** URL segment of the attachment endpoints (`/{type}/attachments`), one per content type. */
-export type FakeAttachmentObjectType = 'epics' | 'userstories' | 'tasks' | 'wiki';
+export type FakeAttachmentObjectType = 'epics' | 'userstories' | 'tasks' | 'issues' | 'wiki';
 
 /** An attachment ("attachment detail" in the Taiga API docs) plus its stored bytes. */
 export interface FakeAttachment {
@@ -553,10 +555,11 @@ const USER_STORY_FIELDS: Record<string, true> = {
   due_date: true,
 };
 
+// `comment` on tasks too: taiga-back keeps it in the task's history, like a story's.
 const TASK_FIELDS: Record<string, true> = {
   assigned_to: true, blocked_note: true, description: true, is_blocked: true, is_closed: true, milestone: true,
   project: true, user_story: true, status: true, subject: true, tags: true, us_order: true, taskboard_order: true,
-  is_iocaine: true, external_reference: true, watchers: true, due_date: true,
+  is_iocaine: true, external_reference: true, watchers: true, due_date: true, comment: true,
 };
 
 // Create/edit payload fields documented for issues (docs.taiga.io/api.html §Issues), plus Taiga 6's due date.
@@ -1825,6 +1828,26 @@ export async function startFakeTaiga(): Promise<FakeTaiga> {
   }
 
   /**
+   * PATCH /tasks/{id}: like patchItem, plus what taiga-back does with a task's `status` (closing or reopening it,
+   * `finished_date` set on closing) and a `comment` (kept in the history, not on the task).
+   */
+  function patchTask(task: FakeTask, body: unknown, userId: number): Json {
+    const { data, tags } = validateItemPayload(body, TASK_FIELDS, userId, task);
+    const status = data.status === undefined ? undefined : state.taskStatuses.find((s) => s.id === data.status && s.project === task.project);
+    if (data.status !== undefined && !status) throw fieldErrors({ status: [`Invalid pk "${String(data.status)}" - object does not exist.`] });
+    checkVersion(task, data);
+    const { version: _version, comment, ...changes } = data;
+    if (tags !== undefined) changes.tags = tags;
+    if (status) {
+      const finishedDate = status.is_closed ? (task.is_closed ? task.finished_date : new Date().toISOString()) : null;
+      Object.assign(changes, { status_name: status.name, is_closed: status.is_closed, finished_date: finishedDate });
+    }
+    saveEdit(task, changes);
+    if (typeof comment === 'string' && comment !== '') state.comments.push({ itemType: 'task', item: task.id, user: userId, comment });
+    return itemJson(task);
+  }
+
+  /**
    * An item as taiga-back serializes it: tags as [name, color] pairs, plus the embedded project and status
    * (`project_extra_info`, `status_extra_info`). Status names follow the default templates: a closed story is `Done`,
    * a closed task or epic `Closed`, anything open `New`; a story's `status_name` overrides them.
@@ -1839,7 +1862,24 @@ export async function startFakeTaiga(): Promise<FakeTaiga> {
       tags: item.tags.map((t) => [t, null]),
       project_extra_info: { id: project.id, slug: project.slug, name: project.name },
       status_extra_info: { name: statusName ?? defaultName, is_closed: closed },
+      ...(state.userStories.includes(item as FakeUserStory) && { epics: storyEpicsJson(item.id) }),
     };
+  }
+
+  /**
+   * The epics a story embeds (taiga-back `attach_epics`: a json_agg of `{ id, ref, subject, color, project }` ordered
+   * by project name and epic ref; null when the story is linked to none).
+   */
+  function storyEpicsJson(storyId: number): Json[] | null {
+    const epics = state.epicRelatedUserStories
+      .filter((link) => link.user_story === storyId)
+      .map((link) => state.epics.find((epic) => epic.id === link.epic)!)
+      .sort((a, b) => a.ref - b.ref);
+    if (epics.length === 0) return null;
+    return epics.map((epic) => {
+      const project = state.projects.find((p) => p.id === epic.project)!;
+      return { id: epic.id, ref: epic.ref, subject: epic.subject, color: '#A9AABC', project: { id: project.id, name: project.name, slug: project.slug } };
+    });
   }
 
   /** An item as taiga-back's list serializers return it: its detail without `description`. */
@@ -1913,11 +1953,13 @@ export async function startFakeTaiga(): Promise<FakeTaiga> {
       if (method === 'GET') {
         const projectId = queryNumber(query, 'project');
         const storyId = queryNumber(query, 'user_story');
+        const assignee = queryNumber(query, 'assigned_to');
         const tasks = state.tasks.filter(
           (task) =>
             visibleProject(task.project, userId) &&
             (projectId === undefined || task.project === projectId) &&
             (storyId === undefined || task.user_story === storyId) &&
+            (assignee === undefined || task.assigned_to === assignee) &&
             hasTags(task, query),
         );
         return paginate(req, query, tasks.map((task) => listJson(itemJson(task))));
@@ -1951,6 +1993,7 @@ export async function startFakeTaiga(): Promise<FakeTaiga> {
       const item = itemsOf(itemType).find((i) => i.id === Number(itemPath[2]) && visibleProject(i.project, userId));
       if (!item) throw notFound();
       if (itemType === 'userstory') return { status: 200, body: patchStory(item as FakeUserStory, body, userId) };
+      if (itemType === 'task') return { status: 200, body: patchTask(item as FakeTask, body, userId) };
       return { status: 200, body: patchItem(item, body, fields, userId) };
     }
 
@@ -2094,12 +2137,26 @@ export async function startFakeTaiga(): Promise<FakeTaiga> {
     }
 
     // taiga-back ResolverViewSet.list: an unfiltered lookup by slug, then the view_project check, so a private
-    // project the user cannot see is a 403 while a free slug is a 404 (references/api.py, permissions.py).
+    // project the user cannot see is a 403 while a free slug is a 404 (references/api.py, permissions.py). A numeric
+    // `ref` adds the key of the first item of the project with that ref, looked up among the epics, then the user
+    // stories, tasks and issues (`epic`, `us`, `task`, `issue`); none when no item has it.
     if (method === 'GET' && path === '/resolver') {
       const project = state.projects.find((p) => p.slug === query.get('project'));
       if (!project) throw notFound();
       if (!readableProject(project, userId)) throw permissionDenied();
-      return { status: 200, body: { project: project.id } };
+      const result: Json = { project: project.id };
+      const ref = query.get('ref');
+      if (ref !== null && /^\d+$/.test(ref)) {
+        const lists: [string, FakeItem[]][] = [['epic', state.epics], ['us', state.userStories], ['task', state.tasks], ['issue', state.issues]];
+        for (const [key, items] of lists) {
+          const found = items.find((item) => item.project === project.id && item.ref === Number(ref));
+          if (found) {
+            result[key] = found.id;
+            break;
+          }
+        }
+      }
+      return { status: 200, body: result };
     }
 
     // taiga-back ProjectViewSet.list: the projects the user can view (members always, everyone for public ones),
@@ -2223,7 +2280,7 @@ export async function startFakeTaiga(): Promise<FakeTaiga> {
   }
 
   function routeAttachments(req: IncomingMessage, method: string, path: string, query: URLSearchParams, body: unknown, userId: number): Reply | undefined {
-    const match = /^\/(epics|userstories|tasks|wiki)\/attachments$/.exec(path);
+    const match = /^\/(epics|userstories|tasks|issues|wiki)\/attachments$/.exec(path);
     if (!match) return undefined;
     const type = match[1] as FakeAttachmentObjectType;
     if (method === 'POST') return createAttachment(type, body, userId);

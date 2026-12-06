@@ -132,6 +132,24 @@ grouped by the stakeholder to ask, change requests waiting for a decision, cover
 Business Analyst section), and the BA's own tickets (`taigent tickets`). Status reports and ticket moves stay with
 `taiga-status-report`, `taiga-my-tickets`, `taiga-dashboard` and `taiga-update-ticket`.
 
+## From story to code
+
+The workflow ends where development starts, and the BA may run it entirely outside the code repository: Taiga
+holds what a developer needs. In the code repository, `taiga-ticket-context` reads one story, task or issue from
+Taiga (`taigent show`: description and acceptance criteria, tasks, parent story, sprint, attachments, comments), adds
+the requirements and analysis traced to it when the repository holds `requirements.yaml`, and writes a brief that
+quotes the criteria verbatim and names the gaps. Then the developer chooses how to work. The workflow prescribes
+no engineering skill and no order: `grill-me`, `grill-with-docs`, `wayfinder`, `prototype`, `to-spec` and `to-tickets`,
+`tdd`, `implement`, `diagnosing-bugs` and others are all options. `taigent setup --project` installs them beside the
+Taigent skills, and `/setup-matt-pocock-skills` sets the repository's issue tracker for them once.
+
+What development learns comes back through the same doors as everything else:
+
+- a new task or bug goes through `taiga-plan-backlog`, then review and apply;
+- a change to agreed scope or criteria goes to the BA, as a question on the story or a `taiga-ba-change-request`;
+- decisions and links (spec, issues, PR) go onto the story or task as a comment (`taigent comment`);
+- status moves on stories and tasks go through `taiga-update-ticket`.
+
 ## Where the agent helps, and where it stops
 
 | Phase | The agent drafts | A human decides |

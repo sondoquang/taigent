@@ -70,6 +70,6 @@ After the confirmation:
 
 In the user's language: the sprint (name, days, created or existing), its Sprint Goal, its stories with points and the total against the velocity, and the candidates left in the backlog with why.
 
-Next steps: before building a story, the Developers grill it against the code base and plan its work there; the tasks they find reach Taiga through `taiga-plan-backlog`, then review and `taiga-apply-backlog`. Progress during the sprint: `taiga-my-tickets` and `taiga-status-report`.
+Next steps: each Developer takes a story into their coding session with `taiga-ticket-context` (its description, criteria, tasks and comments, read from Taiga) and works it with the engineering skill they choose; the tasks they find reach Taiga through `taiga-plan-backlog`, then review and `taiga-apply-backlog`. Progress during the sprint: `taiga-my-tickets` and `taiga-status-report`.
 
 This skill reaches Taiga only through `npx taigent`, and writes only through `npx taigent sprint create --yes` and `npx taigent sprint add --yes` after the user's confirmation (`docs/taiga/conventions.md` §10).

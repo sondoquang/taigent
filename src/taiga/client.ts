@@ -359,11 +359,14 @@ export type AttachmentTargetType = ItemType | 'wiki';
 
 export interface TaigaAttachment {
   id: number;
-  /** Id of the epic, user story, task or wiki page. */
+  /** Id of the epic, user story, task, issue or wiki page. */
   objectId: number;
   name: string;
   size: number;
   sha1: string;
+  /** Where Taiga serves the file (`url`), null when it sends none. */
+  url: string | null;
+  description: string;
 }
 
 export interface NewAttachment {
@@ -404,6 +407,65 @@ export interface TaigaAssignedStory {
   milestone: number | null;
   /** Sum of the points of every role (`total_points`), or null when none is estimated. */
   totalPoints: number | null;
+}
+
+/** A task assigned to someone (`GET /tasks?assigned_to=`), with what `taigent status` and `taigent comment` need. */
+export interface TaigaAssignedTask {
+  id: number;
+  ref: number;
+  /** OCC version, for a later edit (`editTask`). */
+  version: number;
+  subject: string;
+  status: string;
+  isClosed: boolean;
+  project: { id: number; slug: string; name: string };
+  /** Due day (YYYY-MM-DD, a plain date without time), or null. */
+  dueDate: string | null;
+}
+
+/**
+ * One user story, task or issue as its detail endpoint returns it (`GET /userstories/{id}`, …), with what `taigent show`
+ * reports besides the common item fields; fields another type does not have are null or empty.
+ */
+export interface TaigaItemDetail extends TaigaItem, Record<IssueValueField, number | null> {
+  isBlocked: boolean;
+  /** Why it is blocked, null when Taiga holds no note. */
+  blockedNote: string | null;
+  /** The main assignee (`assigned_to`) and, for a story, every assignee (`assigned_users`, which Taiga makes include the main one). */
+  assignedTo: number | null;
+  assignedUsers: number[];
+  /** Due day (YYYY-MM-DD), or null. */
+  dueDate: string | null;
+  /** The sprint (milestone) id, null when in no sprint. */
+  milestone: number | null;
+  /** A story's points (`total_points`), null when none is estimated. */
+  totalPoints: number | null;
+  /** A task's story, null for a task outside any story. */
+  userStory: number | null;
+  /** The epics a story is linked to (`epics`, which taiga-back embeds in stories; null there when none). */
+  epics: { id: number; ref: number; subject: string }[];
+}
+
+/** A comment in an item's history (`GET /history/{userstory|task|issue}/{id}`): when, who, and its Markdown text. */
+export interface TaigaComment {
+  /** `created_at`, ISO 8601. */
+  at: string;
+  /** The author's username as the entry names them (`user.username`, else `user.name`), null when it names nobody. */
+  author: string | null;
+  text: string;
+}
+
+/** What a project ref is (`GET /resolver?project=&ref=`): an epic, user story, task or issue, and its id. */
+export interface TaigaRefTarget {
+  type: ItemType;
+  id: number;
+}
+
+/** What `taigent status` and `taigent comment` change on a task: its status (by id) and/or a comment. */
+export interface TaskEdit {
+  status?: number;
+  /** Taiga records it as a comment in the task's history. */
+  comment?: string;
 }
 
 /** A user story of a project as `report` and `metrics` read it (`GET /userstories?project=`). */
@@ -575,6 +637,61 @@ function parseAssignedStory(raw: unknown): TaigaAssignedStory {
     milestone: typeof r.milestone === 'number' ? r.milestone : null,
     totalPoints: typeof r.total_points === 'number' ? r.total_points : null,
   };
+}
+
+function parseAssignedTask(raw: unknown): TaigaAssignedTask {
+  const what = 'task';
+  const r = record(raw, what);
+  const project = record(r.project_extra_info, `${what}.project_extra_info`);
+  return {
+    id: field(r, 'id', 'number', what),
+    ref: field(r, 'ref', 'number', what),
+    version: field(r, 'version', 'number', what),
+    subject: field(r, 'subject', 'string', what),
+    status: field(record(r.status_extra_info, `${what}.status_extra_info`), 'name', 'string', `${what} status`),
+    isClosed: field(r, 'is_closed', 'boolean', what),
+    project: {
+      id: field(project, 'id', 'number', `${what} project`),
+      slug: field(project, 'slug', 'string', `${what} project`),
+      name: field(project, 'name', 'string', `${what} project`),
+    },
+    dueDate: typeof r.due_date === 'string' ? r.due_date : null,
+  };
+}
+
+function parseItemDetail(type: ItemType, raw: unknown): TaigaItemDetail {
+  const { what } = TAIGA_ITEM[type];
+  const item = parseItem(raw, what);
+  const r = record(raw, what);
+  const id = (name: string) => (typeof r[name] === 'number' ? (r[name] as number) : null);
+  const epics = list(r.epics ?? [], `${what}.epics`).map((epic) => {
+    const x = record(epic, `${what} epic`);
+    return { id: field<number>(x, 'id', 'number', `${what} epic`), ref: field<number>(x, 'ref', 'number', `${what} epic`), subject: field<string>(x, 'subject', 'string', `${what} epic`) };
+  });
+  return {
+    ...item,
+    isBlocked: r.is_blocked === true,
+    blockedNote: typeof r.blocked_note === 'string' && r.blocked_note.trim() !== '' ? r.blocked_note : null,
+    assignedTo: id('assigned_to'),
+    assignedUsers: list(r.assigned_users ?? [], `${what}.assigned_users`).filter((user): user is number => typeof user === 'number'),
+    dueDate: typeof r.due_date === 'string' ? r.due_date : null,
+    milestone: id('milestone'),
+    totalPoints: id('total_points'),
+    userStory: id('user_story'),
+    epics,
+    type: id('type'),
+    severity: id('severity'),
+    priority: id('priority'),
+  };
+}
+
+function parseComment(raw: unknown): TaigaComment | undefined {
+  const what = 'history entry';
+  const r = record(raw, what);
+  if (typeof r.comment !== 'string' || r.comment.trim() === '' || r.delete_comment_date != null) return undefined;
+  const user = isRecord(r.user) ? r.user : {};
+  const author = typeof user.username === 'string' ? user.username : typeof user.name === 'string' ? user.name : null;
+  return { at: field(r, 'created_at', 'string', what), author, text: r.comment };
 }
 
 function parseStory(raw: unknown): TaigaStory {
@@ -792,6 +909,8 @@ function parseAttachment(raw: unknown): TaigaAttachment {
     name: field(attachment, 'name', 'string', 'attachment'),
     size: field(attachment, 'size', 'number', 'attachment'),
     sha1: field(attachment, 'sha1', 'string', 'attachment'),
+    url: typeof attachment.url === 'string' ? attachment.url : null,
+    description: typeof attachment.description === 'string' ? attachment.description : '',
   };
 }
 
@@ -938,6 +1057,29 @@ export class TaigaClient {
     return parseItemOf(type, await this.#request('GET', `/${TAIGA_ITEM[type].collection}/${id}`));
   }
 
+  /** One user story, task or issue with what its detail endpoint adds for `taigent show` (assignees, sprint, epics, …). */
+  async getItemDetail(type: ItemType, id: number): Promise<TaigaItemDetail> {
+    return parseItemDetail(type, await this.#request('GET', `/${TAIGA_ITEM[type].collection}/${id}`));
+  }
+
+  /**
+   * What ref `ref` of project `slug` is (`GET /resolver?project=&ref=`; taiga-back `ResolverViewSet.list` looks it up
+   * among the epics, then the user stories, tasks and issues, and answers the first match's key: `epic`, `us`, `task`
+   * or `issue`), or undefined when no item of the project has it.
+   */
+  async resolveRef(slug: string, ref: number): Promise<TaigaRefTarget | undefined> {
+    const r = record(await this.#request('GET', '/resolver', { query: { project: slug, ref } }), 'resolver');
+    const keys: [string, ItemType][] = [['epic', 'epic'], ['us', 'story'], ['task', 'task'], ['issue', 'issue']];
+    for (const [key, type] of keys) if (typeof r[key] === 'number') return { type, id: r[key] as number };
+    return undefined;
+  }
+
+  /** The tasks of one user story (`GET /tasks?user_story=`), in Taiga's order. */
+  async listStoryTasks(storyId: number): Promise<TaigaProjectTask[]> {
+    const { collection, what } = TAIGA_ITEM.task;
+    return parseList(await this.#request('GET', `/${collection}`, { query: { user_story: storyId } }), what, parseProjectTask);
+  }
+
   /**
    * `items` (read by `listItems`) with the description of each `wanted` one that has none, read from its detail,
    * TAIGA_CONCURRENCY at a time; the other items are left as they are.
@@ -1057,6 +1199,12 @@ export class TaigaClient {
     return parseList(await this.#request('GET', `/${collection}`, { query }), what, parseAssignedStory);
   }
 
+  /** Every task of project `projectId` assigned to `userId` (`GET /tasks?assigned_to=&project=`), open and closed. */
+  async listAssignedTasks(userId: number, projectId: number): Promise<TaigaAssignedTask[]> {
+    const { collection, what } = TAIGA_ITEM.task;
+    return parseList(await this.#request('GET', `/${collection}`, { query: { assigned_to: userId, project: projectId } }), what, parseAssignedTask);
+  }
+
   /** The statuses of a project's epics, user stories, tasks or issues (`GET /userstory-statuses?project=`, …), in Taiga's order. */
   async listStatuses(type: ItemType, projectId: number): Promise<TaigaStatus[]> {
     const what = `${TAIGA_ITEM[type].what} status`;
@@ -1088,6 +1236,12 @@ export class TaigaClient {
     return entries.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   }
 
+  /** The comments of one item's history that are not deleted, oldest first (`GET /history/userstory/{id}`, …). */
+  async listComments(type: ItemType, id: number): Promise<TaigaComment[]> {
+    const comments = parseList(await this.#request('GET', `/history/${TAIGA_ITEM[type].attributes}/${id}`), 'history entry', parseComment);
+    return comments.filter((comment) => comment !== undefined).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  }
+
   /** Every sprint of a project, open and closed, in Taiga's order. */
   async listMilestones(projectId: number): Promise<TaigaMilestone[]> {
     return parseList(await this.#request('GET', '/milestones', { query: { project: projectId } }), 'milestone', parseMilestone);
@@ -1112,6 +1266,11 @@ export class TaigaClient {
   /** Changes a story's status, sprint and/or due date and/or adds a comment (`PATCH /userstories/{id}` with its `version`, OCC). */
   async editStory(id: number, { dueDate, ...edit }: StoryEdit, version: number): Promise<void> {
     await this.#patch(`/${TAIGA_ITEM.story.collection}/${id}`, { ...edit, ...(dueDate === undefined ? {} : { due_date: dueDate }) }, version);
+  }
+
+  /** Changes a task's status and/or adds a comment (`PATCH /tasks/{id}` with its `version`, OCC). */
+  async editTask(id: number, edit: TaskEdit, version: number): Promise<void> {
+    await this.#patch(`/${TAIGA_ITEM.task.collection}/${id}`, { ...edit }, version);
   }
 
   async listProjectTemplates(): Promise<TaigaProjectTemplate[]> {

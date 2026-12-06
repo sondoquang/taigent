@@ -5,10 +5,12 @@
       "Bash(npx taigent status *)",
       "Bash(npx taigent comment *)",
       "Bash(npx taigent due *)",
+      "Bash(npx taigent show *)",
       "PowerShell(npx taigent tickets *)",
       "PowerShell(npx taigent status *)",
       "PowerShell(npx taigent comment *)",
       "PowerShell(npx taigent due *)",
+      "PowerShell(npx taigent show *)",
 
       "Edit(taiga/**/ba/**)",
       "Bash(npx taigent validate *)",
