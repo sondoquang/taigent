@@ -93,7 +93,12 @@ _Avoid_: Closed ticket (Ready for test is not closed on Taiga)
 Where a ticket stands in its work, by its status: Ready, In progress, Ready for test or Done.
 
 **Period's tickets**:
-The planned tickets, plus the tickets that moved to Done or were finished in the reporting period. When a ticket moved to Done comes from its history, not from the closing date Taiga keeps, which can be older.
+The tickets of a reporting period. In a Kanban project: the tickets in Ready, In progress, Ready for test or Done whose due date falls in the period, plus the carried-over tickets when the period holds today; a ticket without a due date belongs to no period. In a Scrum project: the tickets in the sprint chosen for the report, or in the sprints overlapping the period, whatever their due dates.
+_Avoid_: Week's tickets (a period can be any days)
+
+**Carried-over ticket**:
+A ticket due before the period that holds today and either still not finished or finished in that period. It belongs to that period too.
+_Avoid_: Overdue ticket (once finished it is no longer Overdue)
 
 **Due status**:
 Where a ticket stands against its due date, compared by calendar day in local time: one of On time, Late, Overdue, Due today, On track, No due date. The due date is the day the ticket must be finished.

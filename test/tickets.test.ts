@@ -57,6 +57,7 @@ interface TicketsJson {
   today: string;
   generatedAt: string;
   tickets: TicketJson[];
+  outsidePeriod: TicketJson[];
   days: { date: string; finished: number; effort: number }[];
   summary: {
     tickets: number;
@@ -68,13 +69,16 @@ interface TicketsJson {
   };
   plan: { start: string; days: { date: string; hours: number; entries: (TicketIdJson & { hours: number })[] }[] };
   sprints: SprintJson[];
-  warnings: Record<'overdue' | 'noDueDate' | 'noEstimate' | 'lateStart' | 'atRisk' | 'lateWithoutReason', TicketIdJson[]>;
+  warnings: Record<'overdue' | 'noDueDate' | 'noEstimate' | 'lateStart' | 'atRisk' | 'lateWithoutReason' | 'dueOutsideSprint', TicketIdJson[]>;
   replan: (TicketIdJson & { id: number; subject: string; dueDate: string; proposedDueDate: string; sharingTickets: TicketIdJson[]; comment: string })[];
   notes: {
     bulkCloses: { count: number; first: string; last: string; tickets: TicketIdJson[] }[];
     missingEffort: TicketIdJson[];
   };
 }
+
+/** Every ticket the report holds: the Period's tickets, then those outside the period that the plan and warnings name. */
+const listed = (report: TicketsJson): TicketJson[] => [...report.tickets, ...report.outsidePeriod];
 
 interface SprintTaskJson {
   id: number;
@@ -110,7 +114,11 @@ function addStory(fake: FakeTaiga, project: number, subject: string, { assigned 
   return Object.assign(fake.addUserStory({ project, subject }), { assigned_users: assigned, is_closed: fields.finish_date != null, ...fields });
 }
 
-/** Stories of the fake user (and of someone else) in two projects, in every status, plus a task that is not a ticket. */
+/**
+ * Stories of the fake user (and of someone else) in two projects, in every status, plus a task that is not a ticket:
+ * the Period's tickets of 2026-11-16..22 (due in it, or carried over from before it), the planned tickets and the
+ * tickets finished without a due date outside it, and stories that are neither.
+ */
 function seed(fake: FakeTaiga) {
   const me = fake.user.id;
   const other = fake.addUser({ username: 'other' }).id;
@@ -119,32 +127,38 @@ function seed(fake: FakeTaiga) {
   const beta = fake.addProject({ slug: 'beta', name: 'Beta', members: [me, other] });
   const story = (project: number, subject: string, fields: StoryFields) => addStory(fake, project, subject, fields);
   const tickets = {
+    carriedReady: story(alpha.id, 'carried over', { status_name: 'Ready', due_date: '2026-11-10', total_points: 1 }),
     readyOverdue: story(alpha.id, 'overdue', { status_name: 'Ready', due_date: '2026-11-18', total_points: 2 }),
     readyOnTrack: story(beta.id, 'on track', { status_name: 'Ready', due_date: '2026-11-20', total_points: 5 }),
-    readyDueLater: story(alpha.id, 'due after the period', { status_name: 'Ready', due_date: '2026-12-31' }),
     inProgressDueToday: story(beta.id, 'due today', { status_name: 'In progress', due_date: '2026-11-19', total_points: 3, assigned: [other, me, stranger] }),
-    inProgressNoDueDate: story(alpha.id, 'no due date', { status_name: 'In progress' }),
     readyForTestOnTime: story(alpha.id, 'waiting for QA', { status_name: 'Ready for test', due_date: '2026-11-18', total_points: 1 }),
-    doneLate: story(beta.id, 'done late', { finish_date: '2026-11-18T10:00:00Z', due_date: '2026-11-17', total_points: 8 }),
+    doneBeforePeriod: story(alpha.id, 'done the day before, due in the period', { finish_date: '2026-11-15T16:59:59Z', due_date: '2026-11-18' }),
     doneFirstMinute: story(alpha.id, 'first minute', { finish_date: '2026-11-15T17:00:00Z', due_date: '2026-11-16' }),
-    doneNoDueDate: story(alpha.id, 'done, no due date', { finish_date: '2026-11-19T01:00:00Z' }),
+    carriedDone: story(beta.id, 'carried over, done', { finish_date: '2026-11-17T03:00:00Z', due_date: '2026-11-12', total_points: 4 }),
+    doneLate: story(beta.id, 'done late', { finish_date: '2026-11-18T10:00:00Z', due_date: '2026-11-17', total_points: 8 }),
   };
   fake.addStatusChange(tickets.readyForTestOnTime, { at: '2026-11-18T05:00:00Z', from: 'In progress', to: 'Ready for test' });
-  const excluded = {
+  const outside = {
+    readyDueLater: story(alpha.id, 'due after the period', { status_name: 'Ready', due_date: '2026-12-31' }),
+    inProgressNoDueDate: story(alpha.id, 'no due date', { status_name: 'In progress' }),
+    doneNoDueDate: story(alpha.id, 'done, no due date', { finish_date: '2026-11-19T01:00:00Z' }),
+  };
+  // Neither a ticket of the week nor named by its plan or warnings.
+  const notInWeek = {
     inNew: story(alpha.id, 'not planned yet', { due_date: '2026-11-19' }),
     archived: story(alpha.id, 'abandoned', { status_name: 'Archived', finish_date: '2026-11-17T03:00:00Z', due_date: '2026-11-18' }),
-    doneDayBefore: story(alpha.id, 'done the day before', { finish_date: '2026-11-15T16:59:59Z', due_date: '2026-11-18' }),
+    doneBeforeDueBefore: story(alpha.id, 'due and done before the period', { finish_date: '2026-11-14T03:00:00Z', due_date: '2026-11-12' }),
     doneDayAfter: story(beta.id, 'done the day after', { finish_date: '2026-11-22T17:00:00Z' }),
-    doneWithoutClosingDay: story(beta.id, 'done, no closing day', { is_closed: true, due_date: '2026-11-18' }),
+    doneWithoutClosingDay: story(beta.id, 'done, no closing day', { is_closed: true, due_date: '2026-11-12' }),
     someoneElses: story(alpha.id, 'not mine', { status_name: 'In progress', assigned: [other], due_date: '2026-11-19' }),
   };
   Object.assign(fake.addTask({ project: beta.id, subject: 'task' }), { assigned_to: me, is_closed: false });
-  return { me, stranger, alpha, beta, tickets, excluded };
+  return { me, stranger, alpha, beta, tickets, outside, notInWeek };
 }
 
-test("tickets lists your planned tickets and those done in the period, by progress group with their due status, without writing", async (t) => {
+test("tickets lists the Period's tickets: those due in the period and those carried over into it, by progress group with their due status, without writing", async (t) => {
   const h = await startHarness(t);
-  const { me, stranger, beta, tickets } = seed(h.fake);
+  const { me, stranger, beta, tickets, outside } = seed(h.fake);
 
   const result = await h.taigent(['tickets', ...RANGE, '--json'], { env: ENV });
 
@@ -160,17 +174,24 @@ test("tickets lists your planned tickets and those done in the period, by progre
   assert.deepEqual(
     report.tickets.map(({ id, project, progress, isFinished, dueDate, finishedAt, dueStatus }) => ({ id, project: project.slug, progress, isFinished, dueDate, finishedAt, dueStatus })),
     [
+      { id: tickets.carriedReady.id, project: 'alpha', progress: 'Ready', isFinished: false, dueDate: '2026-11-10', finishedAt: null, dueStatus: 'Overdue' },
       { id: tickets.readyOverdue.id, project: 'alpha', progress: 'Ready', isFinished: false, dueDate: '2026-11-18', finishedAt: null, dueStatus: 'Overdue' },
       { id: tickets.readyOnTrack.id, project: 'beta', progress: 'Ready', isFinished: false, dueDate: '2026-11-20', finishedAt: null, dueStatus: 'On track' },
-      { id: tickets.readyDueLater.id, project: 'alpha', progress: 'Ready', isFinished: false, dueDate: '2026-12-31', finishedAt: null, dueStatus: 'On track' },
       { id: tickets.inProgressDueToday.id, project: 'beta', progress: 'In progress', isFinished: false, dueDate: '2026-11-19', finishedAt: null, dueStatus: 'Due today' },
-      { id: tickets.inProgressNoDueDate.id, project: 'alpha', progress: 'In progress', isFinished: false, dueDate: null, finishedAt: null, dueStatus: 'No due date' },
       { id: tickets.readyForTestOnTime.id, project: 'alpha', progress: 'Ready for test', isFinished: true, dueDate: '2026-11-18', finishedAt: '2026-11-18T05:00:00Z', dueStatus: 'On time' },
+      { id: tickets.doneBeforePeriod.id, project: 'alpha', progress: 'Done', isFinished: true, dueDate: '2026-11-18', finishedAt: '2026-11-15T16:59:59Z', dueStatus: 'On time' },
       { id: tickets.doneFirstMinute.id, project: 'alpha', progress: 'Done', isFinished: true, dueDate: '2026-11-16', finishedAt: '2026-11-15T17:00:00Z', dueStatus: 'On time' },
+      { id: tickets.carriedDone.id, project: 'beta', progress: 'Done', isFinished: true, dueDate: '2026-11-12', finishedAt: '2026-11-17T03:00:00Z', dueStatus: 'Late' },
       { id: tickets.doneLate.id, project: 'beta', progress: 'Done', isFinished: true, dueDate: '2026-11-17', finishedAt: '2026-11-18T10:00:00Z', dueStatus: 'Late' },
-      { id: tickets.doneNoDueDate.id, project: 'alpha', progress: 'Done', isFinished: true, dueDate: null, finishedAt: '2026-11-19T01:00:00Z', dueStatus: 'No due date' },
     ],
   );
+  assert.deepEqual(
+    report.outsidePeriod.map(({ id }) => id),
+    [outside.readyDueLater.id, outside.inProgressNoDueDate.id, outside.doneNoDueDate.id],
+    'the planned tickets outside the period, and one finished in it without a due date',
+  );
+  assert.deepEqual(report.warnings.noDueDate, [id(outside.inProgressNoDueDate), id(outside.doneNoDueDate)]);
+  assert.deepEqual(report.warnings.overdue, [id(tickets.carriedReady), id(tickets.readyOverdue)]);
   assert.deepEqual(report.tickets.find((ticket) => ticket.id === tickets.inProgressDueToday.id), {
     id: tickets.inProgressDueToday.id,
     ref: tickets.inProgressDueToday.ref,
@@ -197,7 +218,7 @@ test("tickets lists your planned tickets and those done in the period, by progre
     latestStartDay: '2026-11-19',
     plannedFinishDay: '2026-11-19',
     atRisk: false,
-    sharingTickets: [id(tickets.readyOverdue), id(tickets.readyOnTrack, 'beta')],
+    sharingTickets: [id(tickets.carriedReady), id(tickets.readyOverdue), id(tickets.readyOnTrack, 'beta')],
   });
   assert.equal(report.tickets.find((ticket) => ticket.id === tickets.doneLate.id)!.closedAt, '2026-11-18T10:00:00Z');
   assert.deepEqual(
@@ -220,7 +241,9 @@ test('tickets takes the finishing day from the story history: the last move into
   h.fake.addStatusChange(doneAfterTest, { at: '2026-11-19T02:30:00Z', from: 'Ready for test', to: 'Done' });
   const doneWithoutHistory = story('done, no history', { finish_date: '2026-11-17T10:00:00Z', due_date: '2026-11-17' });
   const readyForTestWithoutHistory = story('waiting for QA, no history', { status_name: 'Ready for test', due_date: '2026-11-18' });
+  // Finished in the period without a due date: outside the period, warned of.
   const readyForTestNoDueDate = story('waiting for QA, no due date', { status_name: 'Ready for test' });
+  h.fake.addStatusChange(readyForTestNoDueDate, { at: '2026-11-18T04:00:00Z', from: 'In progress', to: 'Ready for test' });
   const inProgress = story('in progress', { status_name: 'In progress', due_date: '2026-11-20' });
   h.fake.addStatusChange(inProgress, { at: '2026-11-17T03:00:00Z', from: 'In progress', to: 'Ready for test' });
   h.fake.addStatusChange(inProgress, { at: '2026-11-18T03:00:00Z', from: 'Ready for test', to: 'In progress' });
@@ -230,16 +253,17 @@ test('tickets takes the finishing day from the story history: the last move into
   assert.equal(result.code, 0, result.stderr);
   const report = result.json<TicketsJson>();
   const finishing = (id: number) => {
-    const { isFinished, finishedAt, dueStatus } = report.tickets.find((ticket) => ticket.id === id)!;
+    const { isFinished, finishedAt, dueStatus } = listed(report).find((ticket) => ticket.id === id)!;
     return { isFinished, finishedAt, dueStatus };
   };
   assert.deepEqual(finishing(returned.id), { isFinished: true, finishedAt: '2026-11-19T02:00:00Z', dueStatus: 'Late' });
   assert.deepEqual(finishing(doneAfterTest.id), { isFinished: true, finishedAt: '2026-11-17T09:00:00Z', dueStatus: 'On time' });
   assert.deepEqual(finishing(doneWithoutHistory.id), { isFinished: true, finishedAt: '2026-11-17T10:00:00Z', dueStatus: 'On time' });
   assert.deepEqual(finishing(readyForTestWithoutHistory.id), { isFinished: true, finishedAt: null, dueStatus: null });
-  assert.deepEqual(finishing(readyForTestNoDueDate.id), { isFinished: true, finishedAt: null, dueStatus: 'No due date' });
+  assert.deepEqual(finishing(readyForTestNoDueDate.id), { isFinished: true, finishedAt: '2026-11-18T04:00:00Z', dueStatus: 'No due date' });
   assert.deepEqual(finishing(inProgress.id), { isFinished: false, finishedAt: null, dueStatus: 'On track' });
-  assert.deepEqual(report.summary.finished, { total: 5, byDueStatus: { 'On time': 2, Late: 1, 'No due date': 1 }, withoutFinishingDay: 1 });
+  assert.deepEqual(report.outsidePeriod.map(({ id }) => id), [readyForTestNoDueDate.id]);
+  assert.deepEqual(report.summary.finished, { total: 4, byDueStatus: { 'On time': 2, Late: 1, 'No due date': 0 }, withoutFinishingDay: 1 });
   const historyReads = h.fake.requests.filter((r) => r.path.startsWith('/history/userstory/')).map((r) => Number(r.path.split('/').at(-1)));
   assert.deepEqual(
     historyReads.sort((a, b) => a - b),
@@ -356,40 +380,40 @@ test('tickets totals the period: tickets finished per finishing day, the summary
   const report = result.json<TicketsJson>();
   assert.deepEqual(report.days, [
     { date: '2026-11-16', finished: 1, effort: 0 },
-    { date: '2026-11-17', finished: 0, effort: 0 },
+    { date: '2026-11-17', finished: 1, effort: 4 },
     { date: '2026-11-18', finished: 2, effort: 9 },
-    { date: '2026-11-19', finished: 1, effort: 0 },
+    { date: '2026-11-19', finished: 0, effort: 0 },
     { date: '2026-11-20', finished: 0, effort: 0 },
     { date: '2026-11-21', finished: 0, effort: 0 },
     { date: '2026-11-22', finished: 0, effort: 0 },
   ]);
   assert.deepEqual(report.summary, {
     tickets: 9,
-    byProgress: { Ready: 3, 'In progress': 2, 'Ready for test': 1, Done: 3 },
-    finished: { total: 4, byDueStatus: { 'On time': 2, Late: 1, 'No due date': 1 }, withoutFinishingDay: 0 },
-    notFinished: { total: 5, byDueStatus: { Overdue: 1, 'Due today': 1, 'On track': 2, 'No due date': 1 } },
-    effort: { hours: 19, spent: { hours: 0, tickets: 0 }, points: { hours: 19, tickets: 5 }, estimate: { hours: 0, tickets: 0 } },
+    byProgress: { Ready: 3, 'In progress': 1, 'Ready for test': 1, Done: 4 },
+    finished: { total: 5, byDueStatus: { 'On time': 3, Late: 2, 'No due date': 0 }, withoutFinishingDay: 0 },
+    notFinished: { total: 4, byDueStatus: { Overdue: 2, 'Due today': 1, 'On track': 1, 'No due date': 0 } },
+    effort: { hours: 24, spent: { hours: 0, tickets: 0 }, points: { hours: 24, tickets: 7 }, estimate: { hours: 0, tickets: 0 } },
     projects: [
-      { slug: 'alpha', name: 'Alpha', tickets: 6, method: 'kanban' },
-      { slug: 'beta', name: 'Beta', tickets: 3, method: 'kanban' },
+      { slug: 'alpha', name: 'Alpha', tickets: 5, method: 'kanban' },
+      { slug: 'beta', name: 'Beta', tickets: 4, method: 'kanban' },
     ],
   });
   assert.deepEqual(
     report.notes.missingEffort,
-    [tickets.readyDueLater, tickets.inProgressNoDueDate, tickets.doneFirstMinute, tickets.doneNoDueDate].map(({ ref }) => ({ ref, project: 'alpha' })),
+    [tickets.doneBeforePeriod, tickets.doneFirstMinute].map(({ ref }) => ({ ref, project: 'alpha' })),
   );
 
   const text = await h.taigent(['tickets', ...RANGE], { env: ENV });
   assert.equal(text.code, 0, text.stderr);
   const lines = text.stdout.trimEnd().split('\n');
   assert.deepEqual(lines.slice(0, 4), [
-    'Tickets 2026-11-16 to 2026-11-22, assigned to taigent-bot, today 2026-11-19: 9, effort 19h (Spent Time 0 tickets, points 5 tickets, Estimate 0 tickets)',
-    'Progress: Ready 3, In progress 2, Ready for test 1, Done 3',
-    'Not finished 5: Overdue 1, Due today 1, On track 2, No due date 1',
-    'Finished 4: On time 2, Late 1, No due date 1',
+    'Tickets 2026-11-16 to 2026-11-22, assigned to taigent-bot, today 2026-11-19: 9, effort 24h (Spent Time 0 tickets, points 7 tickets, Estimate 0 tickets)',
+    'Progress: Ready 3, In progress 1, Ready for test 1, Done 4',
+    'Not finished 4: Overdue 2, Due today 1, On track 1, No due date 0',
+    'Finished 5: On time 3, Late 2, No due date 0',
   ]);
-  assert.ok(lines.includes('alpha (Alpha, kanban): 6'), text.stdout);
-  assert.ok(lines.includes('beta (Beta, kanban): 3'), text.stdout);
+  assert.ok(lines.includes('alpha (Alpha, kanban): 5'), text.stdout);
+  assert.ok(lines.includes('beta (Beta, kanban): 4'), text.stdout);
   assert.ok(
     lines.includes(
       `  #${tickets.inProgressDueToday.ref}  In progress  Due today  due 2026-11-19  not finished  3h (estimated from points)  remaining 3h, start by 2026-11-19, planned finish 2026-11-19  due today`,
@@ -402,7 +426,7 @@ test('tickets totals the period: tickets finished per finishing day, the summary
 test('tickets reads every story assigned to the user, beyond the first page', async (t) => {
   const h = await startHarness(t);
   const project = h.fake.addProject({ slug: 'alpha' });
-  const stories = Array.from({ length: 35 }, (_, i) => addStory(h.fake, project.id, `ready ${i}`, { status_name: 'Ready' }));
+  const stories = Array.from({ length: 35 }, (_, i) => addStory(h.fake, project.id, `ready ${i}`, { status_name: 'Ready', due_date: '2026-11-20' }));
 
   const result = await h.taigent(['tickets', ...RANGE, '--json'], { env: ENV });
 
@@ -424,14 +448,40 @@ test('tickets --project keeps the tickets of that project only', async (t) => {
   assert.equal(report.project, 'beta');
   assert.deepEqual(
     report.tickets.map(({ id }) => id),
-    [tickets.readyOnTrack.id, tickets.inProgressDueToday.id, tickets.doneLate.id],
+    [tickets.readyOnTrack.id, tickets.inProgressDueToday.id, tickets.carriedDone.id, tickets.doneLate.id],
   );
   assert.deepEqual(report.plan, {
     start: '2026-11-19',
     days: [{ date: '2026-11-19', hours: 8, entries: [{ ...id(tickets.inProgressDueToday, 'beta'), hours: 3 }, { ...id(tickets.readyOnTrack, 'beta'), hours: 5 }] }],
   });
   const text = await h.taigent(['tickets', ...RANGE, '--project', 'beta'], { env: ENV });
-  assert.match(text.stdout, /^Tickets 2026-11-16 to 2026-11-22 in beta, assigned to taigent-bot, today 2026-11-19: 3, /);
+  assert.match(text.stdout, /^Tickets 2026-11-16 to 2026-11-22 in beta, assigned to taigent-bot, today 2026-11-19: 4, /);
+});
+
+test('tickets over a period that does not hold today keeps the tickets due in it: none is carried over; the plan still holds every planned ticket', async (t) => {
+  const h = await startHarness(t);
+  const { tickets, outside, notInWeek } = seed(h.fake);
+
+  const result = await h.taigent(['tickets', '--from', '2026-11-09', '--to', '2026-11-15', '--json'], { env: ENV });
+
+  assert.equal(result.code, 0, result.stderr);
+  const report = result.json<TicketsJson>();
+  assert.deepEqual(
+    report.tickets.map(({ id }) => id),
+    [tickets.carriedReady.id, notInWeek.doneBeforeDueBefore.id, tickets.carriedDone.id, notInWeek.doneWithoutClosingDay.id],
+    'due in that week, whenever finished; the tickets due before it are not carried over into a past week',
+  );
+  assert.deepEqual(
+    report.outsidePeriod.map(({ id }) => id),
+    [tickets.readyOverdue.id, tickets.readyOnTrack.id, outside.readyDueLater.id, tickets.inProgressDueToday.id, outside.inProgressNoDueDate.id, tickets.readyForTestOnTime.id],
+    'the planned tickets, Ready for test included',
+  );
+  assert.deepEqual(
+    report.plan.days.flatMap(({ entries }) => entries.map(({ ref }) => ref)),
+    [tickets.carriedReady, tickets.readyOverdue, tickets.inProgressDueToday, tickets.readyOnTrack, tickets.readyOnTrack].map(({ ref }) => ref),
+  );
+  assert.deepEqual(report.warnings.overdue, [id(tickets.carriedReady)]);
+  assert.deepEqual(report.warnings.noEstimate, [id(outside.readyDueLater), id(outside.inProgressNoDueDate)]);
 });
 
 test('tickets --project with an unknown slug is a Taiga error (exit 5)', async (t) => {
@@ -450,9 +500,9 @@ test('tickets --project-name keeps the projects whose name contains the text, in
   const kms = h.fake.addProject({ slug: 'vigo-kms', name: 'Vigo - KMS', members: [me] });
   const gateway = h.fake.addProject({ slug: 'gateway', name: 'Vigo-Gateway', members: [me] });
   const aqua = h.fake.addProject({ slug: 'sd-aqua-pure', name: 'SD-AQUA PURE', members: [me] });
-  const kmsStory = addStory(h.fake, kms.id, 'kms', { status_name: 'Ready' });
-  const gatewayStory = addStory(h.fake, gateway.id, 'gateway', { status_name: 'In progress' });
-  addStory(h.fake, aqua.id, 'aqua', { status_name: 'Ready' });
+  const kmsStory = addStory(h.fake, kms.id, 'kms', { status_name: 'Ready', due_date: '2026-11-20' });
+  const gatewayStory = addStory(h.fake, gateway.id, 'gateway', { status_name: 'In progress', due_date: '2026-11-20' });
+  addStory(h.fake, aqua.id, 'aqua', { status_name: 'Ready', due_date: '2026-11-20' });
 
   const result = await h.taigent(['tickets', ...RANGE, '--project-name', 'VIGO', '--json'], { env: ENV });
 
@@ -590,7 +640,10 @@ test('tickets --project --sprint current reports the current sprint alone: its d
   const doneEarly = inSprint(addStory(h.fake, alpha.id, 'done in the first week', { finish_date: '2026-11-10T03:00:00Z' }), sprint1.id);
   const next = inSprint(addStory(h.fake, alpha.id, 'next sprint', { status_name: 'Ready' }), sprint2.id);
   inSprint(addStory(h.fake, alpha.id, 'older sprint', { status_name: 'In progress' }), sprint0.id);
-  inSprint(addStory(h.fake, alpha.id, 'backlog', { status_name: 'Ready' }), null);
+  // Due in the sprint's days, but in no sprint: not a ticket of the sprint.
+  inSprint(addStory(h.fake, alpha.id, 'backlog', { status_name: 'Ready', due_date: '2026-11-18' }), null);
+  // In the sprint, due after its last day: a ticket of the sprint, warned of.
+  const dueAfter = inSprint(addStory(h.fake, alpha.id, 'due after the sprint', { status_name: 'Ready', due_date: '2026-11-25' }), sprint1.id);
   Object.assign(h.fake.addTask({ project: alpha.id, subject: 'my task', user_story: working.id }), { milestone: sprint1.id, assigned_to: me });
 
   const result = await h.taigent(['tickets', '--project', 'alpha', '--sprint', 'current', '--json'], { env: ENV });
@@ -600,11 +653,12 @@ test('tickets --project --sprint current reports the current sprint alone: its d
   assert.equal(report.sprint, 'current');
   assert.deepEqual(report.selectedSprints, [{ project: { id: alpha.id, slug: 'alpha', name: 'Alpha' }, id: sprint1.id, name: 'Sprint 1', start: '2026-11-09', finish: '2026-11-20', closed: false }]);
   assert.deepEqual([report.range.from, report.range.to], ['2026-11-09', '2026-11-20']);
-  assert.deepEqual(report.tickets.map(({ id }) => id), [working.id, doneEarly.id]);
-  assert.deepEqual(report.summary.projects, [{ slug: 'alpha', name: 'Alpha', tickets: 2, method: 'scrum' }]);
+  assert.deepEqual(report.tickets.map(({ id }) => id), [dueAfter.id, working.id, doneEarly.id]);
+  assert.deepEqual(report.warnings.dueOutsideSprint, [id(dueAfter)]);
+  assert.deepEqual(report.summary.projects, [{ slug: 'alpha', name: 'Alpha', tickets: 3, method: 'scrum' }]);
   assert.equal(report.days.length, 12);
   assert.deepEqual(report.sprints.map(({ name }) => name), ['Sprint 1']);
-  assert.deepEqual(report.sprints[0]!.stories.map(({ id }) => id), [working.id, doneEarly.id]);
+  assert.deepEqual(report.sprints[0]!.stories.map(({ id }) => id), [working.id, doneEarly.id, dueAfter.id]);
 
   const named = await h.taigent(['tickets', '--project', 'alpha', '--sprint', 'sprint 2', '--json'], { env: ENV });
   assert.equal(named.code, 0, named.stderr);
@@ -669,13 +723,17 @@ test('tickets marks each project scrum or kanban; --sprint current keeps each sc
   const old = h.fake.addMilestone({ project: former.id, name: 'Sprint 2', estimated_start: '2026-08-03', estimated_finish: '2026-08-14', closed: true });
   const sprintStory = Object.assign(addStory(h.fake, scrum.id, 'this sprint', { status_name: 'In progress' }), { milestone: current.id });
   Object.assign(addStory(h.fake, scrum.id, 'next sprint', { status_name: 'Ready' }), { milestone: next.id });
-  const boardStory = Object.assign(addStory(h.fake, board.id, 'on the board', { status_name: 'Ready' }), { milestone: leftover.id });
-  const formerStory = Object.assign(addStory(h.fake, former.id, 'left in an old sprint', { status_name: 'In progress' }), { milestone: old.id });
+  // A Scrum project's stories go by sprint, even without --sprint: one due this week but in no sprint is not a ticket of it.
+  const backlog = addStory(h.fake, scrum.id, 'backlog, due this week', { status_name: 'Ready', due_date: '2026-11-20' });
+  const boardStory = Object.assign(addStory(h.fake, board.id, 'on the board', { status_name: 'Ready', due_date: '2026-11-20' }), { milestone: leftover.id });
+  const formerStory = Object.assign(addStory(h.fake, former.id, 'left in an old sprint', { status_name: 'In progress', due_date: '2026-11-20' }), { milestone: old.id });
 
   const plain = await h.taigent(['tickets', ...RANGE, '--json'], { env: ENV });
   assert.equal(plain.code, 0, plain.stderr);
   const all = plain.json<TicketsJson>();
-  assert.deepEqual(all.summary.projects.map(({ slug, method }) => [slug, method]), [['scrum', 'scrum'], ['board', 'kanban'], ['former', 'kanban']]);
+  assert.deepEqual(all.summary.projects.map(({ slug, method }) => [slug, method]), [['board', 'kanban'], ['former', 'kanban'], ['scrum', 'scrum']]);
+  assert.deepEqual(all.tickets.map(({ id }) => id).sort((a, b) => a - b), [sprintStory.id, boardStory.id, formerStory.id].sort((a, b) => a - b));
+  assert.ok(all.outsidePeriod.some((ticket) => ticket.id === backlog.id));
   assert.deepEqual(all.sprints.map(({ project, name }) => [project.slug, name]), [['scrum', 'Sprint 4']]);
 
   const result = await h.taigent(['tickets', ...RANGE, '--sprint', 'current', '--json'], { env: ENV });
@@ -699,7 +757,7 @@ test('tickets gives each ticket its effort: Spent Time found by name per project
   const betaSpent = h.fake.addCustomAttribute({ itemType: 'userstory', project: beta.id, name: ' spent time ', type: 'number' });
   h.fake.addCustomAttribute({ itemType: 'task', project: gamma.id, name: 'Spent Time', type: 'number' });
   const story = (project: number, subject: string, fields: StoryFields, values?: Record<string, unknown>) => {
-    const created = addStory(h.fake, project, subject, { status_name: 'In progress', ...fields });
+    const created = addStory(h.fake, project, subject, { status_name: 'In progress', due_date: '2026-11-20', ...fields });
     if (values) h.fake.editAttributeValues('userstory', created.id, values);
     return created;
   };
@@ -760,8 +818,9 @@ test("tickets reads Spent Time and Estimate from custom fields: the story's own,
   const taskSpent = h.fake.addCustomAttribute({ itemType: 'task', project: alpha.id, name: 'Spent Time', type: 'number' });
   const taskEstimate = h.fake.addCustomAttribute({ itemType: 'task', project: alpha.id, name: ' estimate ', type: 'number' });
   const sprint = h.fake.addMilestone({ project: alpha.id, name: 'Sprint 1', estimated_start: '2026-11-16', estimated_finish: '2026-11-27' });
+  // Every story is in the sprint: the project is run in sprints, its Period's tickets are the sprint's stories.
   const story = (subject: string, fields: StoryFields, values?: Record<string, unknown>) => {
-    const created = addStory(h.fake, alpha.id, subject, { status_name: 'In progress', due_date: '2026-11-20', ...fields });
+    const created = Object.assign(addStory(h.fake, alpha.id, subject, { status_name: 'In progress', due_date: '2026-11-20', ...fields }), { milestone: sprint.id });
     if (values) h.fake.editAttributeValues('userstory', created.id, values);
     return created;
   };
@@ -777,14 +836,14 @@ test("tickets reads Spent Time and Estimate from custom fields: the story's own,
   };
   const ownEstimate = story('own estimate', {}, { [storySpent.id]: 2, [storyEstimate.id]: 6 });
   const pointsFirst = story('points first', { total_points: 3 }, { [storyEstimate.id]: 9 });
-  const fromTasks = Object.assign(story('from tasks', {}), { milestone: sprint.id });
+  const fromTasks = story('from tasks', {});
   const myTask = task(fromTasks, me, { [taskSpent.id]: 3, [taskEstimate.id]: 4 }, '2026-11-18T03:00:00Z');
   const theirTask = task(fromTasks, other, { [taskSpent.id]: 1.5, [taskEstimate.id]: 2 });
   const estimateOnly = story('estimate only', {});
-  task(estimateOnly, me, { [taskEstimate.id]: 5 });
+  task(estimateOnly, other, { [taskEstimate.id]: 5 });
   // The story's own Spent Time wins: its task's Spent Time is the same work, never added to it.
   const ownSpent = story('own spent', {}, { [storySpent.id]: 8 });
-  task(ownSpent, me, { [taskSpent.id]: 8, [taskEstimate.id]: 8 });
+  task(ownSpent, other, { [taskSpent.id]: 8, [taskEstimate.id]: 8 });
 
   const result = await h.taigent(['tickets', ...RANGE, '--json'], { env: ENV });
 
@@ -804,7 +863,7 @@ test("tickets reads Spent Time and Estimate from custom fields: the story's own,
   const [sprintWork] = report.sprints;
   assert.deepEqual(sprintWork!.yourTasks, { total: 1, closed: 1, closedInPeriod: 1, spentTime: 3, estimate: 4, spentInPeriod: 3 });
   assert.deepEqual(
-    sprintWork!.stories[0]!.tasks.map(({ id, spentTime, estimate }) => ({ id, spentTime, estimate })),
+    sprintWork!.stories.find((sprintStory) => sprintStory.id === fromTasks.id)!.tasks.map(({ id, spentTime, estimate }) => ({ id, spentTime, estimate })),
     [
       { id: myTask.id, spentTime: 3, estimate: 4 },
       { id: theirTask.id, spentTime: 1.5, estimate: 2 },
@@ -825,7 +884,7 @@ test('tickets notes bulk closes: 3 or more tickets each closed within 60 seconds
   const h = await startHarness(t);
   const alpha = h.fake.addProject({ slug: 'alpha', name: 'Alpha', members: [h.fake.user.id] });
   const closedAt = (seconds: number) => new Date(Date.parse('2026-11-18T02:00:00Z') + seconds * 1000).toISOString();
-  const story = (subject: string, fields: StoryFields) => addStory(h.fake, alpha.id, subject, fields);
+  const story = (subject: string, fields: StoryFields) => addStory(h.fake, alpha.id, subject, { due_date: '2026-11-20', ...fields });
   // Added out of order: the groups follow the closing time.
   const second = [170, 161, 200].map((s) => story(`second ${s}`, { finish_date: closedAt(s) }));
   const first = [0, 30, 90, 100].map((s) => story(`first ${s}`, { finish_date: closedAt(s) }));
@@ -904,7 +963,7 @@ test('tickets gives each ticket not finished its remaining work, points less Spe
   assert.equal(result.code, 0, result.stderr);
   const report = result.json<TicketsJson>();
   const work = (story: FakeUserStory) => {
-    const { points, spentTime, remainingWork, plannedFinishDay } = report.tickets.find((ticket) => ticket.id === story.id)!;
+    const { points, spentTime, remainingWork, plannedFinishDay } = listed(report).find((ticket) => ticket.id === story.id)!;
     return { points, spentTime, remainingWork, plannedFinishDay };
   };
   assert.deepEqual(work(halfDone), { points: 8, spentTime: 3, remainingWork: 5, plannedFinishDay: '2026-11-19' });
@@ -973,7 +1032,7 @@ test('tickets gives each planned ticket its latest start day, counted back from 
 
   assert.equal(result.code, 0, result.stderr);
   const report = result.json<TicketsJson>();
-  const latestStart = (story: FakeUserStory) => report.tickets.find((ticket) => ticket.id === story.id)!.latestStartDay;
+  const latestStart = (story: FakeUserStory) => listed(report).find((ticket) => ticket.id === story.id)!.latestStartDay;
   assert.equal(latestStart(tenPoints), '2026-11-19');
   assert.equal(latestStart(dueMonday), '2026-11-20');
   assert.equal(latestStart(dueSunday), '2026-11-20');
@@ -1004,7 +1063,7 @@ test('tickets flags a ticket At risk when the plan finishes it after its due dat
     { date: '2026-11-23', hours: 5, entries: [{ ...id(small), hours: 3 }, { ...id(safe), hours: 2 }] },
   ]);
   const risk = (story: FakeUserStory) => {
-    const { plannedFinishDay, atRisk, sharingTickets } = report.tickets.find((ticket) => ticket.id === story.id)!;
+    const { plannedFinishDay, atRisk, sharingTickets } = listed(report).find((ticket) => ticket.id === story.id)!;
     return { plannedFinishDay, atRisk, sharingTickets };
   };
   assert.deepEqual(risk(overdue), { plannedFinishDay: '2026-11-19', atRisk: true, sharingTickets: [id(big, 'beta')] });

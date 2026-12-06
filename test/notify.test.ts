@@ -144,7 +144,7 @@ test('notify week --dry-run prints the whole plan and every warning without any 
   assert.deepEqual(out.range, { from: '2026-11-16', to: '2026-11-22' });
   const [o, d, s, p, n] = [tickets.overdue, tickets.dueToday, tickets.startToday, tickets.noPoints, tickets.noDueDate].map((story) => story.ref);
   assert.deepEqual(out.text.split('\n\n'), [
-    '📅 Tuần 16/11 – 22/11/2026 · taigent-bot\nChưa xong 5 ticket (Ready 3, In progress 2), chờ test 1, đã Done 2.',
+    '📅 Tuần 16/11 – 22/11/2026 · taigent-bot\nChưa xong 3 ticket (Ready 2, In progress 1), chờ test 1, đã Done 2.',
     `Kế hoạch (từ 19/11):\n• T5 19/11 — 8h: #${o} (2h), #${d} (3h), #${s} (3h)\n• T6 20/11 — 7h: #${s} (7h)`,
     `Quá hạn (1):\n• #${o} overdue — Ready · Overdue · hạn 18/11 (alpha)`,
     `Chưa có hạn (1):\n• #${n} no due date — In progress · No due date · chưa có hạn (alpha)`,
@@ -166,7 +166,7 @@ test('notify day lists the plan of today, what must start today, what is due tod
   assert.deepEqual(result.stdout.split('\n\n'), [
     '☀️ Hôm nay T5 19/11/2026 · taigent-bot',
     `Kế hoạch hôm nay (8h):\n• #${o} overdue — 2h (alpha)\n• #${d} due today — 3h (alpha)\n• #${s} start today — 3h (alpha)`,
-    `Phải bắt đầu hôm nay (2):\n• #${s} start today — Ready · On track · hạn 20/11 (alpha)\n• #${d} due today — In progress · Due today · hạn 19/11 (alpha)`,
+    `Phải bắt đầu hôm nay (2):\n• #${d} due today — In progress · Due today · hạn 19/11 (alpha)\n• #${s} start today — Ready · On track · hạn 20/11 (alpha)`,
     `Đến hạn hôm nay (1):\n• #${d} due today — In progress · Due today · hạn 19/11 (alpha)`,
     `Quá hạn (1):\n• #${o} overdue — Ready · Overdue · hạn 18/11 (alpha)\n`,
   ]);
